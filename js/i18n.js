@@ -100,6 +100,8 @@ const DICT = {
     lockOff: 'انفتح القفل',
     version: 'النسخة',
     checkUpdate: 'تحقق من التحديث',
+    updating: 'جاري تحديث التطبيق…',
+    updateNext: 'التحديث جاهز، ويشتغل من تفتح التطبيق المرة الجاية',
     upToDate: 'عندك آخر نسخة ✓',
     categories: {
       animals: 'حيوانات', nature: 'طبيعة', vehicles: 'مركبات', food: 'أكلات',
@@ -212,6 +214,8 @@ const DICT = {
     lockOff: 'Unlocked',
     version: 'Version',
     checkUpdate: 'Check for updates',
+    updating: 'Updating the app…',
+    updateNext: 'Update ready: it starts next time you open the app',
     upToDate: 'You have the latest version ✓',
     categories: {
       animals: 'Animals', nature: 'Nature', vehicles: 'Vehicles', food: 'Food',

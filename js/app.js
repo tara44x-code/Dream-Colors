@@ -229,6 +229,37 @@ async function createBlankPage() {
 }
 
 // ---------------------------------------------------------------- updates (Android app)
+// Live update: the app downloads the newest app files from GitHub by itself (no reinstall).
+function updater() {
+  return isNative() && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorUpdater;
+}
+
+async function liveUpdate() {
+  const U = updater();
+  if (!U || !S.build) return false;
+  try {
+    const r = await fetch(RELEASE_API, { headers: { Accept: 'application/vnd.github+json' } });
+    if (!r.ok) return false;
+    const rel = await r.json();
+    const latest = Number(String(rel.tag_name || '').split('.').pop());
+    if (!(latest > Number(S.build))) return false;
+    const hasWeb = (rel.assets || []).some((a) => a.name === 'web.zip');
+    if (!hasWeb) return false;
+    toast(t('updating'), 4000);
+    const bundle = await U.download({ url: `${REPO_URL}/releases/download/${rel.tag_name}/web.zip`, version: '1.' + latest });
+    if (location.hash.startsWith('#/color')) {
+      await U.next({ id: bundle.id });   // used the next time the app opens: no interruption
+      toast(t('updateNext'), 4000);
+    } else {
+      await U.set({ id: bundle.id });    // reloads into the new version now
+    }
+    return true;
+  } catch (e) {
+    console.warn('live update failed', e);
+    return false;
+  }
+}
+
 async function checkUpdate() {
   try {
     const v = await fetch('app-version.json', { cache: 'no-store' });
@@ -996,7 +1027,7 @@ async function viewSettings() {
   const cu = document.getElementById('checkUpd');
   if (cu) cu.onclick = async () => {
     await checkUpdate();
-    if (S.update) viewSettings();
+    if (S.update) { if (!(await liveUpdate())) viewSettings(); }
     else toast(t('upToDate'));
   };
   const ib = document.getElementById('installBtn');
@@ -1012,6 +1043,8 @@ window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.in
 window.addEventListener('hashchange', route);
 
 async function boot() {
+  // tell the updater this version started fine (otherwise it rolls back after 10 s)
+  try { const U = updater(); if (U) U.notifyAppReady(); } catch (e) { /* ignore */ }
   applyDir();
   route();
   await Promise.all([reloadPacks(), refreshWorks()]);
@@ -1019,8 +1052,10 @@ async function boot() {
   if ('serviceWorker' in navigator && location.protocol === 'https:' && !isNative()) {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw', e));
   }
-  checkUpdate().then(() => {
-    if (S.update && !location.hash.startsWith('#/color')) route();
+  checkUpdate().then(async () => {
+    if (!S.update) return;
+    if (await liveUpdate()) { S.update = null; return; }
+    if (!location.hash.startsWith('#/color')) route();
   });
 }
 
