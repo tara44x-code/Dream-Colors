@@ -77,6 +77,31 @@ function findItem(packId, itemId) {
   return pack && item ? { pack, item } : null;
 }
 
+// ---------------------------------------------------------------- native (Android app)
+function isNative() {
+  const c = window.Capacitor;
+  return !!(c && c.isNativePlatform && c.isNativePlatform());
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1]);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+
+// In the Android app a download link does nothing: write the picture and open the share sheet
+async function shareNative(blob, name) {
+  if (!isNative()) return false;
+  const { Filesystem, Share } = window.Capacitor.Plugins;
+  if (!Filesystem || !Share) return false;
+  const res = await Filesystem.writeFile({ path: name, data: await blobToBase64(blob), directory: 'CACHE' });
+  await Share.share({ title: t('appName'), files: [res.uri] });
+  return true;
+}
+
 // ---------------------------------------------------------------- router
 function route() {
   if (S.leave) { const f = S.leave; S.leave = null; f(); }
@@ -294,14 +319,18 @@ async function viewColor(packId, itemId) {
   $('clearBtn').onclick = () => { if (confirm(t('clearConfirm'))) engine.clearAll(); };
   $('saveBtn').onclick = async () => {
     const blob = await engine.exportPNG();
+    await saveNow();
+    const name = `dream-colors-${String(item.id).replace(/[^\w-]+/g, '') || 'art'}-${Date.now().toString(36)}.png`;
+    try {
+      if (await shareNative(blob, name)) return;
+    } catch (e) { console.warn('share failed', e); }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `dream-colors-${item.id}.png`;
+    a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    await saveNow();
     toast(t('saved'));
   };
 
@@ -551,7 +580,7 @@ async function boot() {
   route();
   await Promise.all([reloadPacks(), refreshWorks()]);
   route();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && !isNative()) {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw', e));
   }
 }
