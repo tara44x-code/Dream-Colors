@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+<g stroke="#14111f" stroke-width="10" stroke-linejoin="round" stroke-linecap="round">
+<path d="M640 190 Q620 140 680 135 Q700 90 760 110 Q800 80 840 125 Q890 130 875 180 Q890 200 860 205 L660 205 Q630 205 640 190 Z" fill="#DCEBFF"/>
+<circle cx="150.0" cy="160.0" r="75.0" fill="#FFC83D"/>
+<rect x="0" y="760" width="1000" height="240" rx="0" fill="#9AA0A6"/>
+<rect x="80" y="870" width="140" height="26" rx="8" fill="#FFFFFF"/>
+<rect x="430" y="870" width="140" height="26" rx="8" fill="#FFFFFF"/>
+<rect x="780" y="870" width="140" height="26" rx="8" fill="#FFFFFF"/>
+<path d="M110 650 L160 530 Q180 490 230 490 L330 490 L420 370 Q440 350 470 350 L680 350 Q710 350 730 375 L820 490 L880 500 Q925 510 925 570 L925 650 Q925 680 895 680 L140 680 Q110 680 110 650 Z" fill="#E63946"/>
+<polygon points="450.0,390.0 560.0,390.0 560.0,490.0 370.0,490.0" fill="#BDE0FE"/>
+<polygon points="590.0,390.0 690.0,390.0 770.0,490.0 590.0,490.0" fill="#BDE0FE"/>
+<path d="M575 390 L575 670" fill="none"/>
+<rect x="600" y="520" width="50" height="16" rx="8" fill="#FFE66D"/>
+<ellipse cx="895" cy="545" rx="18" ry="26" fill="#FFE66D"/>
+<rect x="110" y="560" width="40" height="40" rx="8" fill="#FF7A3D"/>
+<circle cx="290.0" cy="690.0" r="92.0" fill="#5F6B78"/>
+<circle cx="290.0" cy="690.0" r="42.0" fill="#E9E4FF"/>
+<circle cx="740.0" cy="690.0" r="92.0" fill="#5F6B78"/>
+<circle cx="740.0" cy="690.0" r="42.0" fill="#E9E4FF"/>
+</g>
+</svg>

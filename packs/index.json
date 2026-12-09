@@ -1,0 +1,6 @@
+{
+  "packs": [
+    "basic/pack.json",
+    "mandala/pack.json"
+  ]
+}

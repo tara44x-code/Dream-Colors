@@ -1,0 +1,14 @@
+{
+  "id": "basic",
+  "name": { "ar": "الأساسية", "en": "Basics" },
+  "items": [
+    { "id": "fish",      "name": { "ar": "السمكة",   "en": "Fish" },      "category": "animals",  "level": "kids", "art": "fish.svg" },
+    { "id": "cat",       "name": { "ar": "البزونة",  "en": "Cat" },       "category": "animals",  "level": "kids", "art": "cat.svg" },
+    { "id": "butterfly", "name": { "ar": "الفراشة",  "en": "Butterfly" }, "category": "animals",  "level": "kids", "art": "butterfly.svg" },
+    { "id": "flower",    "name": { "ar": "الوردة",   "en": "Flower" },    "category": "nature",   "level": "kids", "art": "flower.svg" },
+    { "id": "house",     "name": { "ar": "البيت",    "en": "House" },     "category": "nature",   "level": "kids", "art": "house.svg" },
+    { "id": "car",       "name": { "ar": "السيارة",  "en": "Car" },       "category": "vehicles", "level": "kids", "art": "car.svg" },
+    { "id": "rocket",    "name": { "ar": "الصاروخ",  "en": "Rocket" },    "category": "space",    "level": "kids", "art": "rocket.svg" },
+    { "id": "icecream",  "name": { "ar": "الموطا",   "en": "Ice cream" }, "category": "food",     "level": "kids", "art": "icecream.svg" }
+  ]
+}

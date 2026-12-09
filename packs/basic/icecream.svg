@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+<g stroke="#14111f" stroke-width="10" stroke-linejoin="round" stroke-linecap="round">
+<defs><clipPath id="cone"><polygon points="355,520 645,520 500,945"/></clipPath></defs>
+<polygon points="355.0,520.0 645.0,520.0 500.0,945.0" fill="#F2C38A"/>
+<path d="M-30 500 L390 980 M390 500 L-30 980 M25 500 L445 980 M445 500 L25 980 M80 500 L500 980 M500 500 L80 980 M135 500 L555 980 M555 500 L135 980 M190 500 L610 980 M610 500 L190 980 M245 500 L665 980 M665 500 L245 980 M300 500 L720 980 M720 500 L300 980 M355 500 L775 980 M775 500 L355 980 M410 500 L830 980 M830 500 L410 980 M465 500 L885 980 M885 500 L465 980 M520 500 L940 980 M940 500 L520 980 M575 500 L995 980 M995 500 L575 980 M630 500 L1050 980 M1050 500 L630 980 M685 500 L1105 980 M1105 500 L685 980 M740 500 L1160 980 M1160 500 L740 980 M795 500 L1215 980 M1215 500 L795 980" fill="none" clip-path="url(#cone)"/>
+<circle cx="430.0" cy="445.0" r="120.0" fill="#FFB4C8"/>
+<circle cx="580.0" cy="440.0" r="115.0" fill="#A8E0B5"/>
+<path d="M330 500 Q350 580 385 530 Q410 600 440 535 Q470 610 500 535 Q535 600 565 535 Q600 590 630 530 Q655 570 670 500 Z" fill="#FFF4E0"/>
+<circle cx="505.0" cy="305.0" r="122.0" fill="#8B5A2B"/>
+<path d="M530 140 Q545 95 590 80" fill="none"/>
+<circle cx="525.0" cy="170.0" r="40.0" fill="#E63946"/>
+<rect x="430" y="280" width="34" height="14" rx="7" fill="#FFE66D"/>
+<rect x="530" y="250" width="34" height="14" rx="7" fill="#FF4F8B"/>
+<rect x="560" y="340" width="34" height="14" rx="7" fill="#3A86FF"/>
+<rect x="380" y="420" width="30" height="14" rx="7" fill="#3A86FF"/>
+<rect x="600" y="420" width="30" height="14" rx="7" fill="#FFE66D"/>
+</g>
+</svg>

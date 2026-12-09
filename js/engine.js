@@ -1,0 +1,675 @@
+// Dream Colors — coloring engine
+// Layers (bottom → top): paper (CSS) · paint · preview (live stroke) · line art
+// Works with mouse, pen (pressure) and touch (pinch to zoom / pan).
+
+import { BRUSHES, hexToRgb, lighten, grainPattern } from './brushes.js';
+
+const MAX_SIDE = 1400;
+const HISTORY_BYTES = 90 * 1024 * 1024;
+const HISTORY_STEPS = 60;
+
+function mk(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return c;
+}
+
+function cropImageData(full, x, y, w, h) {
+  const out = new ImageData(w, h);
+  const src = full.data, dst = out.data, fw = full.width;
+  for (let row = 0; row < h; row++) {
+    const s = ((y + row) * fw + x) * 4;
+    dst.set(src.subarray(s, s + w * 4), row * w * 4);
+  }
+  return out;
+}
+
+export class ColoringEngine {
+  constructor(viewport) {
+    this.viewport = viewport;
+    this.sheet = document.createElement('div');
+    this.sheet.className = 'sheet';
+    viewport.appendChild(this.sheet);
+
+    this.tool = 'fill';
+    this.color = '#3A86FF';
+    this.size = 24;
+    this.opacity = 1;
+    this.stayInLines = true;
+    this.dark = false;
+    this.penOnly = false;
+    this.penSeen = false;
+
+    this.undoStack = [];
+    this.redoStack = [];
+    this.historyBytes = 0;
+
+    this.onHistory = () => {};
+    this.onCommit = () => {};
+    this.onPick = () => {};
+    this.onToolHint = () => {};
+
+    this.s = 1; this.tx = 0; this.ty = 0; this.fitS = 1;
+    this.pointers = new Map();
+    this.stroke = null;
+    this.gesture = null;
+    this.pan = null;
+    this.pendingTap = null;
+
+    this._bindInput();
+    this._ro = new ResizeObserver(() => { if (this.W) this.fit(); });
+    this._ro.observe(viewport);
+  }
+
+  destroy() {
+    this._ro.disconnect();
+    this._unbind && this._unbind();
+    this.viewport.innerHTML = '';
+  }
+
+  // ---------- setup ----------
+  setLineArt(img) {
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    const k = MAX_SIDE / Math.max(iw, ih);
+    const W = Math.max(64, Math.round(iw * k)), H = Math.max(64, Math.round(ih * k));
+    this.W = W; this.H = H;
+
+    this.paint = mk(W, H); this.paint.className = 'layer paint';
+    this.preview = mk(W, H); this.preview.className = 'layer preview';
+    this.line = mk(W, H); this.line.className = 'layer line';
+    this.raw = mk(W, H);
+    this.raw2 = mk(W, H);
+    this.mask = mk(W, H);
+    this.pctx = this.paint.getContext('2d');
+    this.vctx = this.preview.getContext('2d');
+    this.rctx = this.raw.getContext('2d');
+    this.r2ctx = this.raw2.getContext('2d');
+    this.mctx = this.mask.getContext('2d');
+
+    this.sheet.innerHTML = '';
+    this.sheet.style.width = W + 'px';
+    this.sheet.style.height = H + 'px';
+    this.sheet.append(this.paint, this.preview, this.line);
+
+    // Analyse line art → boundary map + line alpha
+    const tmp = mk(W, H);
+    const tctx = tmp.getContext('2d', { willReadFrequently: true });
+    tctx.fillStyle = '#fff';
+    tctx.fillRect(0, 0, W, H);
+    tctx.drawImage(img, 0, 0, W, H);
+    const d = tctx.getImageData(0, 0, W, H).data;
+    const n = W * H;
+    this.boundary = new Uint8Array(n);
+    this.lineAlpha = new Uint8ClampedArray(n);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const lum = (0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]) / 255;
+      const dark = 1 - lum;
+      this.lineAlpha[i] = Math.max(0, Math.min(255, (dark - 0.06) / 0.6 * 255));
+      this.boundary[i] = dark > 0.45 ? 1 : 0;
+    }
+    this._renderLine();
+    this.grain = grainPattern(this.vctx);
+    this.undoStack = []; this.redoStack = []; this.historyBytes = 0;
+    this.onHistory();
+    this.fit();
+  }
+
+  _renderLine() {
+    const { W, H } = this;
+    const ctx = this.line.getContext('2d');
+    const img = ctx.createImageData(W, H);
+    const c = this.dark ? [244, 241, 255] : [17, 12, 34];
+    const a = this.lineAlpha, d = img.data;
+    for (let i = 0, p = 0; i < a.length; i++, p += 4) {
+      d[p] = c[0]; d[p + 1] = c[1]; d[p + 2] = c[2]; d[p + 3] = a[i];
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  setDark(dark) {
+    this.dark = !!dark;
+    this.sheet.classList.toggle('dark', this.dark);
+    if (this.W) this._renderLine();
+  }
+
+  async loadPaint(img) {
+    this.pctx.clearRect(0, 0, this.W, this.H);
+    this.pctx.drawImage(img, 0, 0, this.W, this.H);
+  }
+
+  isBlank() {
+    const d = this.pctx.getImageData(0, 0, this.W, this.H).data;
+    for (let i = 3; i < d.length; i += 16) if (d[i]) return false;
+    return true;
+  }
+
+  // ---------- view (zoom / pan) ----------
+  fit() {
+    const r = this.viewport.getBoundingClientRect();
+    if (!r.width || !this.W) return;
+    const s = Math.min(r.width / this.W, r.height / this.H) * 0.96;
+    this.fitS = s; this.s = s;
+    this.tx = (r.width - this.W * s) / 2;
+    this.ty = (r.height - this.H * s) / 2;
+    this._applyView();
+  }
+
+  _applyView() {
+    this.sheet.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.s})`;
+  }
+
+  zoomAt(factor, cx, cy) {
+    const ns = Math.max(this.fitS * 0.5, Math.min(this.fitS * 10, this.s * factor));
+    const k = ns / this.s;
+    this.tx = cx - (cx - this.tx) * k;
+    this.ty = cy - (cy - this.ty) * k;
+    this.s = ns;
+    this._applyView();
+  }
+
+  _toCanvas(e) {
+    const r = this.paint.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left) / r.width * this.W,
+      y: (e.clientY - r.top) / r.height * this.H
+    };
+  }
+
+  // ---------- input ----------
+  _bindInput() {
+    const vp = this.viewport;
+    const down = (e) => this._down(e);
+    const move = (e) => this._move(e);
+    const up = (e) => this._up(e);
+    const wheel = (e) => {
+      e.preventDefault();
+      const r = vp.getBoundingClientRect();
+      const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
+      this.zoomAt(f, e.clientX - r.left, e.clientY - r.top);
+    };
+    const ctx = (e) => e.preventDefault();
+    vp.addEventListener('pointerdown', down);
+    vp.addEventListener('pointermove', move);
+    vp.addEventListener('pointerup', up);
+    vp.addEventListener('pointercancel', up);
+    vp.addEventListener('wheel', wheel, { passive: false });
+    vp.addEventListener('contextmenu', ctx);
+    this._unbind = () => {
+      vp.removeEventListener('pointerdown', down);
+      vp.removeEventListener('pointermove', move);
+      vp.removeEventListener('pointerup', up);
+      vp.removeEventListener('pointercancel', up);
+      vp.removeEventListener('wheel', wheel);
+      vp.removeEventListener('contextmenu', ctx);
+    };
+  }
+
+  _canDraw(e) {
+    if (e.pointerType === 'pen') return true;
+    if (e.pointerType === 'touch' && (this.penOnly || this.penSeen)) return false;
+    return true;
+  }
+
+  _down(e) {
+    if (!this.W) return;
+    try { this.viewport.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    if (e.pointerType === 'pen') this.penSeen = true;
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+    const touches = [...this.pointers.values()].filter((p) => p.type === 'touch');
+
+    if (e.pointerType === 'touch' && touches.length >= 2) {
+      if (this.stroke) this._cancelStroke();
+      this.pendingTap = null;
+      this.pan = null;
+      this._startGesture();
+      return;
+    }
+    if (e.pointerType === 'mouse' && (e.button === 1 || e.button === 2)) {
+      this.pan = { id: e.pointerId, x: e.clientX, y: e.clientY, tx: this.tx, ty: this.ty };
+      return;
+    }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!this._canDraw(e)) {
+      this.pan = { id: e.pointerId, x: e.clientX, y: e.clientY, tx: this.tx, ty: this.ty };
+      return;
+    }
+    if (this.stroke || this.gesture) return;
+
+    const p = this._toCanvas(e);
+    const tool = this.tool;
+    if (tool === 'fill' || tool === 'picker') {
+      this.pendingTap = { id: e.pointerId, x: e.clientX, y: e.clientY, p };
+      return;
+    }
+    this._startStroke(e, p);
+  }
+
+  _move(e) {
+    const ptr = this.pointers.get(e.pointerId);
+    if (!ptr) return;
+    ptr.x = e.clientX; ptr.y = e.clientY;
+    if (this.gesture) { this._updateGesture(); return; }
+    if (this.pan && this.pan.id === e.pointerId) {
+      this.tx = this.pan.tx + (e.clientX - this.pan.x);
+      this.ty = this.pan.ty + (e.clientY - this.pan.y);
+      this._applyView();
+      return;
+    }
+    if (this.pendingTap && this.pendingTap.id === e.pointerId) {
+      if (Math.hypot(e.clientX - this.pendingTap.x, e.clientY - this.pendingTap.y) > 12) this.pendingTap = null;
+      return;
+    }
+    if (this.stroke && this.stroke.id === e.pointerId) {
+      const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : null;
+      const list = evs && evs.length ? evs : [e];
+      for (const ev of list) this._addPoint(ev);
+      this._schedulePreview();
+    }
+  }
+
+  _up(e) {
+    this.pointers.delete(e.pointerId);
+    if (this.gesture) {
+      if ([...this.pointers.values()].filter((p) => p.type === 'touch').length < 2) this.gesture = null;
+      else this._startGesture();
+      return;
+    }
+    if (this.pan && this.pan.id === e.pointerId) { this.pan = null; return; }
+    if (this.pendingTap && this.pendingTap.id === e.pointerId) {
+      const { p } = this.pendingTap;
+      this.pendingTap = null;
+      if (e.type === 'pointercancel') return;
+      if (this.tool === 'fill') this.fillAt(p.x, p.y);
+      else this.pickAt(p.x, p.y);
+      return;
+    }
+    if (this.stroke && this.stroke.id === e.pointerId) {
+      if (e.type === 'pointercancel') this._cancelStroke();
+      else this._endStroke();
+    }
+  }
+
+  _startGesture() {
+    const t = [...this.pointers.values()].filter((p) => p.type === 'touch').slice(0, 2);
+    const r = this.viewport.getBoundingClientRect();
+    const mid = { x: (t[0].x + t[1].x) / 2 - r.left, y: (t[0].y + t[1].y) / 2 - r.top };
+    this.gesture = {
+      d0: Math.hypot(t[0].x - t[1].x, t[0].y - t[1].y) || 1,
+      s0: this.s,
+      cx: (mid.x - this.tx) / this.s,
+      cy: (mid.y - this.ty) / this.s
+    };
+  }
+
+  _updateGesture() {
+    const t = [...this.pointers.values()].filter((p) => p.type === 'touch').slice(0, 2);
+    if (t.length < 2) return;
+    const r = this.viewport.getBoundingClientRect();
+    const g = this.gesture;
+    const d = Math.hypot(t[0].x - t[1].x, t[0].y - t[1].y) || 1;
+    const mid = { x: (t[0].x + t[1].x) / 2 - r.left, y: (t[0].y + t[1].y) / 2 - r.top };
+    this.s = Math.max(this.fitS * 0.5, Math.min(this.fitS * 10, g.s0 * d / g.d0));
+    this.tx = mid.x - g.cx * this.s;
+    this.ty = mid.y - g.cy * this.s;
+    this._applyView();
+  }
+
+  // ---------- strokes ----------
+  _width(e) {
+    const brush = BRUSHES[this.tool] || {};
+    let f = 1;
+    if (e.pointerType === 'pen' && e.pressure > 0) f = 0.25 + e.pressure * 1.4;
+    return Math.max(1, this.size * (brush.sizeMul || 1) * f);
+  }
+
+  _startStroke(e, p) {
+    const brush = BRUSHES[this.tool];
+    if (!brush) return;
+    this.before = this.pctx.getImageData(0, 0, this.W, this.H);
+    const clip = this.stayInLines && this.tool !== 'eraser' ? this._region(Math.floor(p.x), Math.floor(p.y)) : null;
+    if (clip) this._paintMask(clip);
+    this.rctx.clearRect(0, 0, this.W, this.H);
+    this.r2ctx.clearRect(0, 0, this.W, this.H);
+    this.vctx.clearRect(0, 0, this.W, this.H);
+    const w = this._width(e);
+    this.stroke = {
+      id: e.pointerId, brush, tool: this.tool, color: this.color,
+      clip, pts: [{ x: p.x, y: p.y, w }], dist: 0,
+      minX: p.x, minY: p.y, maxX: p.x, maxY: p.y, maxW: w,
+      seed: (Math.random() * 1e9) | 0
+    };
+    this._setupPreviewStyle();
+    if (brush.kind === 'stamp') brush.stamp(this.rctx, p.x, p.y, w, this.color, 0, this.stroke);
+    else this._segment(p, p, p, w);
+    this._schedulePreview();
+  }
+
+  _setupPreviewStyle() {
+    const st = this.stroke;
+    const b = st.brush;
+    if (b.kind === 'erase') {
+      this.preview.style.opacity = '0';
+      return;
+    }
+    let blend = b.blend || 'normal';
+    if (this.dark) blend = b.blendDark || 'normal';
+    this.preview.style.mixBlendMode = blend;
+    this.preview.style.opacity = String((b.opacity ?? 1) * this.opacity);
+    st.blend = blend === 'normal' ? 'source-over' : blend;
+    st.alpha = (b.opacity ?? 1) * this.opacity;
+  }
+
+  _addPoint(e) {
+    const st = this.stroke;
+    const p = this._toCanvas(e);
+    const last = st.pts[st.pts.length - 1];
+    const dx = p.x - last.x, dy = p.y - last.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.8) return;
+    const w = this._width(e);
+    p.w = w;
+    st.minX = Math.min(st.minX, p.x); st.maxX = Math.max(st.maxX, p.x);
+    st.minY = Math.min(st.minY, p.y); st.maxY = Math.max(st.maxY, p.y);
+    st.maxW = Math.max(st.maxW, w);
+    const b = st.brush;
+    if (b.kind === 'stamp') {
+      const spacing = Math.max(1, w * (b.spacing || 0.2));
+      const ang = Math.atan2(dy, dx);
+      // st.dist = distance travelled since the last stamp
+      let t = Math.max(0, spacing - st.dist);
+      let lastT = -st.dist;
+      while (t <= dist) {
+        const k = t / dist;
+        const ww = last.w + (w - last.w) * k;
+        b.stamp(this.rctx, last.x + dx * k, last.y + dy * k, ww, st.color, ang, st);
+        lastT = t;
+        t += spacing;
+      }
+      st.dist = dist - lastT;
+      st.pts.push(p);
+    } else {
+      st.pts.push(p);
+      const n = st.pts.length;
+      const p0 = st.pts[n - 3] || st.pts[n - 2];
+      const p1 = st.pts[n - 2];
+      const p2 = st.pts[n - 1];
+      this._segment(p0, p1, p2, (p1.w + p2.w) / 2);
+    }
+  }
+
+  _segment(p0, p1, p2, w) {
+    const st = this.stroke;
+    const b = st.brush;
+    const m1 = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+    const m2 = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+    const draw = (ctx, color, width) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      if (p0 === p1 && p1 === p2) {
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p1.x + 0.01, p1.y);
+      } else {
+        ctx.moveTo(m1.x, m1.y);
+        ctx.quadraticCurveTo(p1.x, p1.y, m2.x, m2.y);
+      }
+      ctx.stroke();
+    };
+    if (b.kind === 'erase') {
+      this.pctx.save();
+      this.pctx.globalCompositeOperation = 'destination-out';
+      draw(this.pctx, '#000', w);
+      this.pctx.restore();
+      return;
+    }
+    if (b.kind === 'neon') {
+      draw(this.rctx, st.color, w * 0.8);
+      draw(this.r2ctx, lighten(st.color, 0.8), Math.max(1, w * 0.28));
+      return;
+    }
+    draw(this.rctx, st.color, w);
+  }
+
+  _schedulePreview() {
+    if (this._raf) return;
+    this._raf = requestAnimationFrame(() => {
+      this._raf = 0;
+      if (this.stroke) this._composePreview(this.vctx, this.stroke);
+    });
+  }
+
+  _bbox(st) {
+    const pad = st.maxW * (st.brush.glow ? 2.6 : 1) + 4;
+    const x = Math.max(0, Math.floor(st.minX - pad));
+    const y = Math.max(0, Math.floor(st.minY - pad));
+    const x2 = Math.min(this.W, Math.ceil(st.maxX + pad));
+    const y2 = Math.min(this.H, Math.ceil(st.maxY + pad));
+    return { x, y, w: Math.max(1, x2 - x), h: Math.max(1, y2 - y) };
+  }
+
+  _composePreview(ctx, st) {
+    const b = st.brush;
+    if (b.kind === 'erase') return;
+    const bb = this._bbox(st);
+    ctx.save();
+    ctx.clearRect(bb.x, bb.y, bb.w, bb.h);
+    if (b.glow) {
+      ctx.shadowColor = st.color;
+      ctx.shadowBlur = Math.max(4, st.maxW * b.glow) * this._shadowScale();
+      ctx.drawImage(this.raw, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+      if (b.kind === 'neon') ctx.drawImage(this.raw, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+      ctx.shadowBlur = 0;
+      ctx.shadowColor = 'transparent';
+    } else {
+      ctx.drawImage(this.raw, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+    }
+    if (b.kind === 'neon') ctx.drawImage(this.raw2, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+    if (b.grain) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = this.grain;
+      ctx.fillRect(bb.x, bb.y, bb.w, bb.h);
+    }
+    if (st.clip) {
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(this.mask, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+    }
+    ctx.restore();
+  }
+
+  // shadowBlur is in device px of the canvas and is not scaled by transforms: keep it as is.
+  _shadowScale() { return 1; }
+
+  _endStroke() {
+    const st = this.stroke;
+    if (!st) return;
+    if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
+    const bb = this._bbox(st);
+    if (st.brush.kind !== 'erase') {
+      this._composePreview(this.vctx, st);
+      this.pctx.save();
+      this.pctx.globalAlpha = st.alpha;
+      this.pctx.globalCompositeOperation = st.blend;
+      this.pctx.drawImage(this.preview, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+      this.pctx.restore();
+      this.vctx.clearRect(0, 0, this.W, this.H);
+    }
+    this.stroke = null;
+    this._pushHistory(bb);
+  }
+
+  _cancelStroke() {
+    if (!this.stroke) return;
+    if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
+    if (this.stroke.brush.kind === 'erase' && this.before) this.pctx.putImageData(this.before, 0, 0);
+    this.vctx.clearRect(0, 0, this.W, this.H);
+    this.stroke = null;
+    this.before = null;
+  }
+
+  // ---------- regions & fill ----------
+  _region(sx, sy) {
+    const { W, H, boundary } = this;
+    if (sx < 0 || sy < 0 || sx >= W || sy >= H) return null;
+    if (boundary[sy * W + sx]) return null;
+    const mask = new Uint8Array(W * H);
+    const stack = [sx, sy];
+    let minX = sx, maxX = sx, minY = sy, maxY = sy, count = 0;
+    while (stack.length) {
+      const y = stack.pop(), x0 = stack.pop();
+      let x = x0;
+      const row = y * W;
+      while (x >= 0 && !boundary[row + x] && !mask[row + x]) x--;
+      x++;
+      let up = false, dn = false;
+      while (x < W && !boundary[row + x] && !mask[row + x]) {
+        mask[row + x] = 1; count++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y > 0) {
+          const i = row - W + x;
+          if (!boundary[i] && !mask[i]) { if (!up) { stack.push(x, y - 1); up = true; } } else up = false;
+        }
+        if (y < H - 1) {
+          const i = row + W + x;
+          if (!boundary[i] && !mask[i]) { if (!dn) { stack.push(x, y + 1); dn = true; } } else dn = false;
+        }
+        x++;
+      }
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    // grow under the lines so no white halo is left next to them
+    const R = 3;
+    for (let pass = 0; pass < R; pass++) {
+      const x1 = Math.max(0, minX - 1), x2 = Math.min(W - 1, maxX + 1);
+      const y1 = Math.max(0, minY - 1), y2 = Math.min(H - 1, maxY + 1);
+      const mark = pass + 2;
+      for (let y = y1; y <= y2; y++) {
+        for (let x = x1; x <= x2; x++) {
+          const i = y * W + x;
+          if (mask[i] || !boundary[i]) continue;
+          const l = x > 0 ? mask[i - 1] : 0, r = x < W - 1 ? mask[i + 1] : 0;
+          const u = y > 0 ? mask[i - W] : 0, d = y < H - 1 ? mask[i + W] : 0;
+          if ((l && l < mark) || (r && r < mark) || (u && u < mark) || (d && d < mark)) mask[i] = mark;
+        }
+      }
+      minX = x1; maxX = x2; minY = y1; maxY = y2;
+    }
+    return { mask, x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1, count };
+  }
+
+  _paintMask(reg, rgb) {
+    const { W } = this;
+    const img = new ImageData(reg.w, reg.h);
+    const d = img.data;
+    const c = rgb || [0, 0, 0];
+    for (let y = 0; y < reg.h; y++) {
+      const srow = (reg.y + y) * W + reg.x;
+      for (let x = 0; x < reg.w; x++) {
+        if (reg.mask[srow + x]) {
+          const p = (y * reg.w + x) * 4;
+          d[p] = c[0]; d[p + 1] = c[1]; d[p + 2] = c[2]; d[p + 3] = 255;
+        }
+      }
+    }
+    this.mctx.clearRect(0, 0, this.W, this.H);
+    this.mctx.putImageData(img, reg.x, reg.y);
+    return img;
+  }
+
+  fillAt(x, y) {
+    const reg = this._region(Math.floor(x), Math.floor(y));
+    if (!reg) return false;
+    this.before = this.pctx.getImageData(0, 0, this.W, this.H);
+    this._paintMask(reg, hexToRgb(this.color));
+    const bb = { x: reg.x, y: reg.y, w: reg.w, h: reg.h };
+    this.pctx.save();
+    // replace what was there so the new color is clean
+    this.pctx.globalCompositeOperation = 'destination-out';
+    this.pctx.drawImage(this.mask, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+    this.pctx.globalCompositeOperation = 'source-over';
+    this.pctx.globalAlpha = this.opacity;
+    this.pctx.drawImage(this.mask, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+    this.pctx.restore();
+    this._pushHistory(bb);
+    return true;
+  }
+
+  pickAt(x, y) {
+    const ix = Math.max(0, Math.min(this.W - 1, Math.floor(x)));
+    const iy = Math.max(0, Math.min(this.H - 1, Math.floor(y)));
+    const d = this.pctx.getImageData(ix, iy, 1, 1).data;
+    let hex;
+    if (d[3] < 20) hex = this.dark ? '#14102e' : '#ffffff';
+    else hex = '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+    this.onPick(hex);
+  }
+
+  clearAll() {
+    this.before = this.pctx.getImageData(0, 0, this.W, this.H);
+    this.pctx.clearRect(0, 0, this.W, this.H);
+    this._pushHistory({ x: 0, y: 0, w: this.W, h: this.H });
+  }
+
+  // ---------- history ----------
+  _pushHistory(bb) {
+    if (!this.before) return;
+    const before = cropImageData(this.before, bb.x, bb.y, bb.w, bb.h);
+    const after = this.pctx.getImageData(bb.x, bb.y, bb.w, bb.h);
+    this.before = null;
+    const bytes = before.data.length * 2;
+    this.undoStack.push({ ...bb, before, after, bytes });
+    this.historyBytes += bytes;
+    for (const r of this.redoStack) this.historyBytes -= r.bytes;
+    this.redoStack = [];
+    while (this.undoStack.length > HISTORY_STEPS || (this.historyBytes > HISTORY_BYTES && this.undoStack.length > 1)) {
+      this.historyBytes -= this.undoStack.shift().bytes;
+    }
+    this.onHistory();
+    this.onCommit();
+  }
+
+  canUndo() { return this.undoStack.length > 0; }
+  canRedo() { return this.redoStack.length > 0; }
+
+  undo() {
+    const h = this.undoStack.pop();
+    if (!h) return;
+    this.pctx.putImageData(h.before, h.x, h.y);
+    this.redoStack.push(h);
+    this.onHistory();
+    this.onCommit();
+  }
+
+  redo() {
+    const h = this.redoStack.pop();
+    if (!h) return;
+    this.pctx.putImageData(h.after, h.x, h.y);
+    this.undoStack.push(h);
+    this.onHistory();
+    this.onCommit();
+  }
+
+  // ---------- export ----------
+  composite(maxSide) {
+    const k = maxSide ? Math.min(1, maxSide / Math.max(this.W, this.H)) : 1;
+    const w = Math.round(this.W * k), h = Math.round(this.H * k);
+    const c = mk(w, h);
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = this.dark ? '#14102e' : '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(this.paint, 0, 0, w, h);
+    ctx.drawImage(this.line, 0, 0, w, h);
+    return c;
+  }
+
+  toBlob(canvas, type = 'image/png', q) {
+    return new Promise((res) => canvas.toBlob(res, type, q));
+  }
+
+  exportPNG() { return this.toBlob(this.composite()); }
+  exportPaint() { return this.toBlob(this.paint); }
+  thumbnail() { return this.toBlob(this.composite(360), 'image/jpeg', 0.85); }
+}

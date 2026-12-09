@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+<g stroke="#14111f" stroke-width="10" stroke-linejoin="round" stroke-linecap="round">
+<path d="M0 900 Q125 860 250 900 T500 900 T750 900 T1000 900 V1000 H0 Z" fill="#F2D2A9"/>
+<path d="M110 900 Q80 800 120 720 Q150 800 140 900 Z" fill="#7CE34A"/>
+<path d="M860 900 Q830 780 880 690 Q920 790 900 900 Z" fill="#2A9D8F"/>
+<circle cx="130.0" cy="210.0" r="36.0" fill="#BDE0FE"/>
+<circle cx="190.0" cy="110.0" r="22.0" fill="#BDE0FE"/>
+<circle cx="830.0" cy="170.0" r="30.0" fill="#BDE0FE"/>
+<polygon points="690.0,500.0 900.0,330.0 860.0,500.0 900.0,670.0" fill="#FFC83D"/>
+<path d="M380 335 Q480 150 620 340 Z" fill="#FF4F8B"/>
+<path d="M420 660 Q500 810 580 655 Z" fill="#FF4F8B"/>
+<ellipse cx="450" cy="500" rx="280" ry="190" fill="#FF8A3D"/>
+<path d="M520 305 Q565 500 520 695" fill="none"/>
+<path d="M610 325 Q650 500 610 675" fill="none"/>
+<path d="M350 355 Q300 500 350 645" fill="none"/>
+<circle cx="270.0" cy="455.0" r="40.0" fill="#FFFFFF"/>
+<circle cx="276.0" cy="462.0" r="19.0" fill="#14111f"/>
+<path d="M190 545 Q220 575 255 558" fill="none"/>
+</g>
+</svg>

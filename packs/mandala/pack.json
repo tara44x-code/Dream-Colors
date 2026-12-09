@@ -1,0 +1,9 @@
+{
+  "id": "mandala",
+  "name": { "ar": "ماندالا وزخارف", "en": "Mandalas & patterns" },
+  "items": [
+    { "id": "lotus", "name": { "ar": "ماندالا اللوتس", "en": "Lotus mandala" }, "category": "mandala",  "level": "adults", "art": "lotus.svg" },
+    { "id": "star",  "name": { "ar": "ماندالا النجمة", "en": "Star mandala" },  "category": "mandala",  "level": "adults", "art": "star.svg" },
+    { "id": "tiles", "name": { "ar": "زخرفة إسلامية", "en": "Islamic tiles" }, "category": "patterns", "level": "adults", "art": "tiles.svg" }
+  ]
+}

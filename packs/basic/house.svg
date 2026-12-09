@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+<g stroke="#14111f" stroke-width="10" stroke-linejoin="round" stroke-linecap="round">
+<path d="M140 300 Q120 230 190 225 Q210 160 290 180 Q340 130 400 190 Q460 190 450 260 Q470 300 420 305 Z" fill="#DCEBFF"/>
+<circle cx="830.0" cy="170.0" r="80.0" fill="#FFC83D"/>
+<rect x="0" y="860" width="1000" height="140" rx="0" fill="#7CE34A"/>
+<rect x="640" y="290" width="70" height="140" rx="0" fill="#8B5A2B"/>
+<rect x="250" y="480" width="500" height="380" rx="0" fill="#3A86FF"/>
+<polygon points="195.0,505.0 500.0,235.0 805.0,505.0" fill="#E63946"/>
+<circle cx="500.0" cy="395.0" r="48.0" fill="#FFE66D"/>
+<rect x="450" y="650" width="110" height="210" rx="10" fill="#FFC83D"/>
+<circle cx="535.0" cy="760.0" r="10.0" fill="#14111f"/>
+<rect x="295" y="560" width="110" height="110" rx="0" fill="#BDE0FE"/>
+<path d="M350 560 V670 M295 615 H405" fill="none"/>
+<rect x="605" y="560" width="110" height="110" rx="0" fill="#BDE0FE"/>
+<path d="M660 560 V670 M605 615 H715" fill="none"/>
+<polygon points="450.0,860.0 560.0,860.0 630.0,1000.0 380.0,1000.0" fill="#F2D2A9"/>
+<circle cx="120.0" cy="820.0" r="45.0" fill="#FF4F8B"/>
+<circle cx="180.0" cy="835.0" r="35.0" fill="#FFC83D"/>
+<circle cx="880.0" cy="825.0" r="42.0" fill="#8338EC"/>
+</g>
+</svg>
