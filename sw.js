@@ -1,6 +1,6 @@
 // Dream Colors — service worker (works offline after the first visit)
 // Change VERSION whenever you publish a new version of the app files.
-const VERSION = 'dc-v5';
+const VERSION = 'dc-v6';
 const SHELL = [
   './',
   'index.html',
@@ -15,8 +15,6 @@ const SHELL = [
   'js/numbers.js',
   'js/effects.js',
   'js/stickers.js',
-  'js/license.js',
-  'keys/keys.json',
   'manifest.webmanifest',
   'icons/icon.svg',
   'icons/icon-192.png',

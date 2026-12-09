@@ -1,4 +1,4 @@
-// Dream Colors — app shell: activation, library, coloring screen, gallery, settings
+// Dream Colors — app shell: library, coloring screen, gallery, settings
 import { t, L, getLang, setLang, applyDir } from './i18n.js';
 import { ColoringEngine } from './engine.js';
 import { TOOL_ORDER, TOOL_ICONS, FILL_STYLES, paletteFor, fillPattern } from './brushes.js';
@@ -11,7 +11,6 @@ import { isColorful, toLineArt } from './lineart.js';
 import { buildNumbers, drawNumbers } from './numbers.js';
 import { confetti, cheer } from './effects.js';
 import { STICKERS, stickerUrl, stickerImage } from './stickers.js';
-import { activate, verify, hasLicense, getLicense, formatKey, deactivate } from './license.js';
 
 const REPO_URL = 'https://github.com/tara44x-code/Dream-Colors';
 const APK_URL = REPO_URL + '/releases/latest/download/DreamColors.apk';
@@ -261,7 +260,6 @@ function bindUpdate() {
 // ---------------------------------------------------------------- router
 function route() {
   if (S.leave) { const f = S.leave; S.leave = null; f(); }
-  if (!hasLicense()) return viewActivate();
   const h = location.hash.replace(/^#\/?/, '').split('?')[0];
   const parts = h.split('/').map(decodeURIComponent);
   if (parts[0] === 'color' && parts[1] && parts[2]) return viewColor(parts[1], parts[2]);
@@ -308,57 +306,6 @@ function bindHeader() {
   if (b) b.onclick = () => { setLang(getLang() === 'ar' ? 'en' : 'ar'); route(); };
   bindNav();
   bindUpdate();
-}
-
-// ---------------------------------------------------------------- activation
-function viewActivate(msg) {
-  const other = getLang() === 'ar' ? 'en' : 'ar';
-  app.innerHTML = `
-  <div class="page activate">
-    <header class="app-header">
-      <div class="brand"><span class="brand-logo">${ICON.logo}</span><span class="brand-name">${t('appName')}</span></div>
-      <button class="pill-btn" id="langBtn" type="button">${other === 'en' ? 'EN' : 'ع'}</button>
-    </header>
-    <main class="page-body narrow">
-      <section class="box act-box">
-        <span class="act-ico">${ICON.key}</span>
-        <h1>${t('activateTitle')}</h1>
-        <p>${t('activateText')}</p>
-        <form id="actForm" class="form">
-          <label for="actKey">${t('keyLabel')}</label>
-          <input id="actKey" class="key-input" type="text" dir="ltr" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="DC-XXXX-XXXX-XXXX" maxlength="17" required>
-          <p class="act-err" id="actErr" role="alert">${msg ? esc(msg) : ''}</p>
-          <button class="btn" type="submit" id="actBtn">${t('activate')}</button>
-        </form>
-      </section>
-      ${developerCard()}
-      <p class="act-foot">${t('getKey')}</p>
-    </main>
-  </div>`;
-  document.getElementById('langBtn').onclick = () => { setLang(other); viewActivate(); };
-  bindDeveloperCard();
-  const input = document.getElementById('actKey');
-  input.oninput = () => {
-    const pos = input.value.length;
-    input.value = formatKey(input.value);
-    if (pos >= input.value.length) input.setSelectionRange(input.value.length, input.value.length);
-  };
-  document.getElementById('actForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const btn = document.getElementById('actBtn');
-    btn.disabled = true;
-    btn.textContent = t('checking');
-    const res = await activate(input.value);
-    btn.disabled = false;
-    btn.textContent = t('activate');
-    if (res.ok) {
-      toast(t('activated'));
-      route();
-      return;
-    }
-    document.getElementById('actErr').textContent =
-      res.reason === 'format' ? t('keyFormat') : res.reason === 'offline' ? t('keyOffline') : t('keyInvalid');
-  };
 }
 
 // ---------------------------------------------------------------- library
@@ -942,7 +889,6 @@ async function viewSettings() {
   const builtin = S.packs.filter((p) => p.source === 'builtin');
   const userPacks = S.packs.filter((p) => p.source === 'user');
   const openImport = location.hash.includes('import');
-  const lic = getLicense();
   app.innerHTML = `
   <div class="page">
     ${header()}
@@ -993,7 +939,7 @@ async function viewSettings() {
         <div class="grow">
           <strong>${t('appName')}</strong>
           <p>${t('about')}</p>
-          <p class="hint">${t('version')}: <span dir="ltr">${S.build ? '1.' + S.build : 'web'}</span>${lic ? ` · ${t('keyLabel')}: <span dir="ltr">${esc(lic.k)}</span>` : ''}</p>
+          <p class="hint">${t('version')}: <span dir="ltr">${S.build ? '1.' + S.build : 'web'}</span></p>
         </div>
         ${isNative() ? `<button class="btn ghost" id="checkUpd" type="button">${ICON.refresh}${t('checkUpdate')}</button>` : ''}
         ${S.installPrompt ? `<button class="btn" id="installBtn" type="button">${t('install')}</button>` : ''}
@@ -1072,10 +1018,6 @@ async function boot() {
   route();
   if ('serviceWorker' in navigator && location.protocol === 'https:' && !isNative()) {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw', e));
-  }
-  // a key that was switched off stops working
-  if (hasLicense()) {
-    verify().then((ok) => { if (!ok) { toast(t('keyRevoked'), 4000); route(); } });
   }
   checkUpdate().then(() => {
     if (S.update && !location.hash.startsWith('#/color')) route();

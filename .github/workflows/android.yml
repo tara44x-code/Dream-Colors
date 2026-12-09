@@ -37,7 +37,7 @@ jobs:
       - name: Copy the web app
         run: |
           mkdir -p build/www
-          cp -r index.html manifest.webmanifest sw.js css js packs icons keys assets build/www/
+          cp -r index.html manifest.webmanifest sw.js css js packs icons assets build/www/
           echo '{"build": ${{ github.run_number }}}' > build/www/app-version.json
 
       - name: Create the Android project
