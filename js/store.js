@@ -1,7 +1,7 @@
 // Dream Colors — tiny IndexedDB wrapper (saved artworks + own drawings)
 
 const DB_NAME = 'dream-colors';
-const DB_VER = 1;
+const DB_VER = 2;
 let _db = null;
 
 function open() {
@@ -12,6 +12,10 @@ function open() {
       const db = req.result;
       if (!db.objectStoreNames.contains('works')) db.createObjectStore('works', { keyPath: 'key' });
       if (!db.objectStoreNames.contains('mine')) db.createObjectStore('mine', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('frames')) {
+        const f = db.createObjectStore('frames', { keyPath: 'id', autoIncrement: true });
+        f.createIndex('key', 'key');
+      }
     };
     req.onsuccess = () => { _db = req.result; resolve(_db); };
     req.onerror = () => reject(req.error);
@@ -37,3 +41,30 @@ export const store = {
 };
 
 export function workKey(packId, itemId) { return packId + '::' + itemId; }
+
+// ---- time-lapse frames
+export function addFrame(key, blob) {
+  return tx('frames', 'readwrite', (s) => s.add({ key, blob, t: Date.now() }));
+}
+
+export function frameCount(key) {
+  return tx('frames', 'readonly', (s) => s.index('key').count(key));
+}
+
+export function getFrames(key) {
+  return tx('frames', 'readonly', (s) => s.index('key').getAll(key))
+    .then((rows) => (rows || []).sort((a, b) => a.id - b.id).map((r) => r.blob));
+}
+
+export function clearFrames(key) {
+  return open().then((db) => new Promise((resolve, reject) => {
+    const t = db.transaction('frames', 'readwrite');
+    const req = t.objectStore('frames').index('key').openKeyCursor(IDBKeyRange.only(key));
+    req.onsuccess = () => {
+      const c = req.result;
+      if (c) { t.objectStore('frames').delete(c.primaryKey); c.continue(); }
+    };
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+  }));
+}

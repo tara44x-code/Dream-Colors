@@ -40,6 +40,53 @@ export function grainPattern(ctx) {
   return ctx.createPattern(_grainCanvas, 'repeat');
 }
 
+// tile patterns for the fill tool
+const _tiles = new Map();
+export function fillPattern(ctx, style, color, dark) {
+  const key = style + color;
+  let t = _tiles.get(key);
+  if (!t) {
+    const S = 44;
+    t = document.createElement('canvas');
+    t.width = S; t.height = S;
+    const g = t.getContext('2d');
+    const light = lighten(color, 0.6);
+    g.fillStyle = color;
+    g.fillRect(0, 0, S, S);
+    g.fillStyle = light;
+    g.strokeStyle = light;
+    if (style === 'dots') {
+      for (const [x, y] of [[11, 11], [33, 33]]) { g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.fill(); }
+    } else if (style === 'stripes') {
+      g.lineWidth = 9;
+      for (let k = -S; k <= S * 2; k += 22) { g.beginPath(); g.moveTo(k, S); g.lineTo(k + S, 0); g.stroke(); }
+    } else if (style === 'stars') {
+      const star = (cx, cy, r) => {
+        g.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const rr = i % 2 ? r * 0.45 : r, a = -Math.PI / 2 + i * Math.PI / 5;
+          g.lineTo(cx + rr * Math.cos(a), cy + rr * Math.sin(a));
+        }
+        g.closePath(); g.fill();
+      };
+      star(11, 12, 8); star(33, 34, 8);
+    } else if (style === 'hearts') {
+      const heart = (cx, cy, r) => {
+        g.beginPath();
+        g.moveTo(cx, cy + r * 0.9);
+        g.bezierCurveTo(cx - r * 1.4, cy - r * 0.1, cx - r * 0.6, cy - r * 1.1, cx, cy - r * 0.35);
+        g.bezierCurveTo(cx + r * 0.6, cy - r * 1.1, cx + r * 1.4, cy - r * 0.1, cx, cy + r * 0.9);
+        g.fill();
+      };
+      heart(11, 12, 7); heart(33, 34, 7);
+    }
+    _tiles.set(key, t);
+  }
+  return ctx.createPattern(t, 'repeat');
+}
+
+export const FILL_STYLES = ['solid', 'gradient', 'dots', 'stripes', 'stars', 'hearts'];
+
 function dot(ctx, x, y, r) {
   ctx.beginPath();
   ctx.arc(x, y, Math.max(0.4, r), 0, Math.PI * 2);
@@ -141,12 +188,13 @@ export const BRUSHES = {
   glitter: { kind: 'stamp', stamp: stamps.glitter, spacing: 0.3 },
   spray: { kind: 'stamp', stamp: stamps.spray, spacing: 0.15, sizeMul: 1.6 },
   eraser: { kind: 'erase' },
-  picker: { kind: 'picker' }
+  picker: { kind: 'picker' },
+  sticker: { kind: 'sticker' }
 };
 
 export const TOOL_ORDER = {
-  kids: ['fill', 'marker', 'crayon', 'neon', 'glitter', 'water', 'eraser'],
-  adults: ['fill', 'marker', 'pencil', 'crayon', 'oil', 'water', 'neon', 'fluo', 'glitter', 'spray', 'eraser', 'picker']
+  kids: ['fill', 'marker', 'crayon', 'neon', 'glitter', 'water', 'sticker', 'eraser'],
+  adults: ['fill', 'marker', 'pencil', 'crayon', 'oil', 'water', 'neon', 'fluo', 'glitter', 'spray', 'sticker', 'eraser', 'picker']
 };
 
 export const PALETTES = {
@@ -184,5 +232,6 @@ export const TOOL_ICONS = {
   glitter: I('<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>'),
   spray: I('<rect x="7" y="9" width="8" height="12" rx="2"/><path d="M9 9V6h4v3"/><path d="M17 5h.01M20 4h.01M20 8h.01M17 2h.01"/>'),
   eraser: I('<path d="M20 20H9l-5-5a2 2 0 0 1 0-3l8-8a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-8 8"/><path d="M7 11l6 6"/>'),
+  sticker: I('<path d="M15 3H6a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h7l8-8V6a3 3 0 0 0-3-3z"/><path d="M13 21v-5a3 3 0 0 1 3-3h5"/><path d="M8 10h.01M12 10h.01M8.5 14a4 4 0 0 0 5 0"/>'),
   picker: I('<path d="M19 5a2.8 2.8 0 0 0-4 0l-2 2-1-1-2 2 1 1-7 7v3h3l7-7 1 1 2-2-1-1 2-2a2.8 2.8 0 0 0 0-4z"/>')
 };

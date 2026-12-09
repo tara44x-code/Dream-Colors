@@ -31,14 +31,14 @@ function normalizePack(raw, packUrl, source) {
   const abs = (p) => (p ? new URL(p, base).href : null);
   const id = String(raw.id || packUrl).replace(/[^\w-]+/g, '_');
   const items = raw.items
-    .filter((it) => it && (it.art || it.line))
+    .filter((it) => it && (it.art || it.line || it.color))
     .map((it, i) => ({
       id: String(it.id || 'item' + i),
       name: it.name || it.id || '',
       category: it.category || 'other',
       level: it.level === 'adults' ? 'adults' : 'kids',
       art: abs(it.art),
-      line: abs(it.line),
+      line: abs(it.line || it.color),
       color: abs(it.color),
       thumb: abs(it.thumb)
     }));
@@ -112,7 +112,8 @@ function itemsFromFiles(files, level, folder) {
   }
   const items = [];
   for (const [base, e] of byBase) {
-    if (!e.line) continue;
+    if (!e.line && !e.color) continue;
+    if (!e.line) { e.line = e.color; }   // only a colored picture: the app draws the lines itself
     const name = base.replace(/[-_]+/g, ' ').trim();
     items.push({
       id: folder + '-' + base, name, category: 'new', level,
@@ -209,7 +210,7 @@ function prepareSvg(text, lineArt) {
       const s = v.trim();
       if (s === 'none' || s === 'transparent') return s;
       if (s.startsWith('url(')) return '#ffffff';
-      try { return luminance(s) < 0.3 ? s : '#ffffff'; } catch (e) { return '#ffffff'; }
+      try { return luminance(s) < 0.13 ? s : '#ffffff'; } catch (e) { return '#ffffff'; }
     };
     svg.querySelectorAll('*').forEach((el) => {
       if (el.hasAttribute('fill')) el.setAttribute('fill', whiten(el.getAttribute('fill')));

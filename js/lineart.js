@@ -1,0 +1,255 @@
+// Dream Colors — turn any colored picture into a clean coloring page.
+//
+// 1. scale to full working size (1400 px) with high-quality smoothing
+// 2. soften noise, then group the colors into a small palette (k-means)
+// 3. keep thin dark outlines that the picture already has
+// 4. merge specks into their neighbours
+// 5. draw a line wherever two color areas meet — areas are always closed, so "fill" works
+// 6. anti-alias the result
+
+const MAX_SIDE = 1400;
+
+function mk(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return c;
+}
+
+// Is the picture colored, or already a black & white page?
+export function isColorful(img) {
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+  const k = 160 / Math.max(iw, ih);
+  const w = Math.max(1, Math.round(iw * k)), h = Math.max(1, Math.round(ih * k));
+  const c = mk(w, h);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data;
+  let colored = 0, gray = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+    if (mx > 50 && (mx - mn) / mx > 0.22) colored++;
+    else if (mx < 235 && mx > 40) gray++;
+  }
+  const n = w * h;
+  // colored areas, or lots of mid-gray shading (a photo) → needs converting
+  return colored / n > 0.04 || gray / n > 0.35;
+}
+
+// integral-image helpers for fast square erosion / dilation of a 0/1 mask
+function boxCount(mask, W, H, r) {
+  const I = new Uint32Array((W + 1) * (H + 1));
+  for (let y = 0; y < H; y++) {
+    let row = 0;
+    for (let x = 0; x < W; x++) {
+      row += mask[y * W + x];
+      I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + row;
+    }
+  }
+  const out = new Uint16Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
+    for (let x = 0; x < W; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1);
+      out[y * W + x] = I[y1 * (W + 1) + x1] - I[y0 * (W + 1) + x1] - I[y1 * (W + 1) + x0] + I[y0 * (W + 1) + x0];
+    }
+  }
+  return out;
+}
+
+function dilate(mask, W, H, r) {
+  if (r <= 0) return mask;
+  const c = boxCount(mask, W, H, r);
+  const out = new Uint8Array(W * H);
+  for (let i = 0; i < out.length; i++) out[i] = c[i] > 0 ? 1 : 0;
+  return out;
+}
+
+function erode(mask, W, H, r) {
+  const c = boxCount(mask, W, H, r);
+  const out = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const ry = Math.min(H, y + r + 1) - Math.max(0, y - r);
+    for (let x = 0; x < W; x++) {
+      const rx = Math.min(W, x + r + 1) - Math.max(0, x - r);
+      out[y * W + x] = c[y * W + x] === rx * ry ? 1 : 0;
+    }
+  }
+  return out;
+}
+
+function kmeans(data, n, K, iters) {
+  // sample pixels
+  const step = Math.max(1, Math.floor(n / 40000));
+  const samples = [];
+  for (let i = 0; i < n; i += step) samples.push(i * 4);
+  // init: spread over the luminance range plus a few saturated picks
+  const sorted = samples.slice().sort((a, b) =>
+    (data[a] * 3 + data[a + 1] * 6 + data[a + 2]) - (data[b] * 3 + data[b + 1] * 6 + data[b + 2]));
+  const C = [];
+  for (let k = 0; k < K; k++) {
+    const p = sorted[Math.floor((k + 0.5) / K * (sorted.length - 1))];
+    C.push([data[p], data[p + 1], data[p + 2]]);
+  }
+  const sums = new Float64Array(K * 4);
+  for (let it = 0; it < iters; it++) {
+    sums.fill(0);
+    for (const p of samples) {
+      const r = data[p], g = data[p + 1], b = data[p + 2];
+      let best = 0, bd = Infinity;
+      for (let k = 0; k < K; k++) {
+        const dr = r - C[k][0], dg = g - C[k][1], db = b - C[k][2];
+        const dd = dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11 + Math.abs(dr - dg) * 0;
+        if (dd < bd) { bd = dd; best = k; }
+      }
+      sums[best * 4] += r; sums[best * 4 + 1] += g; sums[best * 4 + 2] += b; sums[best * 4 + 3]++;
+    }
+    for (let k = 0; k < K; k++) {
+      const c = sums[k * 4 + 3];
+      if (c) C[k] = [sums[k * 4] / c, sums[k * 4 + 1] / c, sums[k * 4 + 2] / c];
+      else {
+        // empty cluster: move it to a random sample
+        const p = samples[(Math.random() * samples.length) | 0];
+        C[k] = [data[p], data[p + 1], data[p + 2]];
+      }
+    }
+  }
+  return C;
+}
+
+// Returns a canvas: black lines on white, ready for the coloring engine.
+export function toLineArt(img, opts = {}) {
+  const K = opts.colors || 14;
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+  const k = MAX_SIDE / Math.max(iw, ih);
+  const W = Math.round(iw * k), H = Math.round(ih * k), n = W * H;
+
+  const base = mk(W, H);
+  const bctx = base.getContext('2d', { willReadFrequently: true });
+  bctx.imageSmoothingEnabled = true;
+  bctx.imageSmoothingQuality = 'high';
+  bctx.fillStyle = '#fff'; bctx.fillRect(0, 0, W, H);
+  bctx.drawImage(img, 0, 0, W, H);
+  const orig = bctx.getImageData(0, 0, W, H).data;
+
+  const soft = mk(W, H);
+  const sctx = soft.getContext('2d', { willReadFrequently: true });
+  sctx.filter = 'blur(1.6px)';
+  sctx.drawImage(base, 0, 0);
+  sctx.filter = 'none';
+  const sd = sctx.getImageData(0, 0, W, H).data;
+
+  // --- palette & labels
+  const C = kmeans(sd, n, K, 10);
+  const labels = new Uint8Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const r = sd[p], g = sd[p + 1], b = sd[p + 2];
+    let best = 0, bd = Infinity;
+    for (let q = 0; q < K; q++) {
+      const dr = r - C[q][0], dg = g - C[q][1], db = b - C[q][2];
+      const dd = dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11;
+      if (dd < bd) { bd = dd; best = q; }
+    }
+    labels[i] = best;
+  }
+
+  // --- thin dark outlines already in the picture become lines
+  const dark = new Uint8Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const lum = 0.299 * orig[p] + 0.587 * orig[p + 1] + 0.114 * orig[p + 2];
+    dark[i] = lum < 70 ? 1 : 0;
+  }
+  // dark strokes up to ~2% of the width are outlines; wider dark areas stay colorable
+  const rThin = Math.max(4, Math.round(W / 110));
+  const thick = dilate(erode(dark, W, H, rThin), W, H, rThin);
+  const LINE = 255;
+  const thin = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (dark[i] && !thick[i]) thin[i] = 1;
+  // the outline plus its soft edge: no new lines are drawn inside it
+  const edge = dilate(thin, W, H, Math.max(3, Math.round(W / 400)));
+  for (let i = 0; i < n; i++) if (edge[i]) labels[i] = LINE;
+
+  // --- merge specks into their biggest neighbour
+  const minArea = Math.max(60, Math.round(n * 0.00022));
+  const seen = new Uint8Array(n);
+  const stack = new Int32Array(n);
+  const pix = new Int32Array(n);
+  for (let pass = 0; pass < 2; pass++) {
+    seen.fill(0);
+    for (let s = 0; s < n; s++) {
+      if (seen[s] || labels[s] === LINE) continue;
+      const L = labels[s];
+      let sp = 0, cnt = 0;
+      stack[sp++] = s; seen[s] = 1;
+      while (sp) {
+        const i = stack[--sp];
+        pix[cnt++] = i;
+        const x = i % W;
+        if (x > 0 && !seen[i - 1] && labels[i - 1] === L) { seen[i - 1] = 1; stack[sp++] = i - 1; }
+        if (x < W - 1 && !seen[i + 1] && labels[i + 1] === L) { seen[i + 1] = 1; stack[sp++] = i + 1; }
+        if (i >= W && !seen[i - W] && labels[i - W] === L) { seen[i - W] = 1; stack[sp++] = i - W; }
+        if (i < n - W && !seen[i + W] && labels[i + W] === L) { seen[i + W] = 1; stack[sp++] = i + W; }
+      }
+      if (cnt >= minArea) continue;
+      const votes = new Uint32Array(256);
+      for (let j = 0; j < cnt; j++) {
+        const i = pix[j], x = i % W;
+        if (x > 0) votes[labels[i - 1]]++;
+        if (x < W - 1) votes[labels[i + 1]]++;
+        if (i >= W) votes[labels[i - W]]++;
+        if (i < n - W) votes[labels[i + W]]++;
+      }
+      votes[L] = 0;
+      let best = -1, bv = 0;
+      for (let q = 0; q < K; q++) if (votes[q] > bv) { bv = votes[q]; best = q; }
+      if (best < 0) {
+        // only surrounded by lines: a tiny closed spot, keep it unless it is dust
+        if (cnt < 12) for (let j = 0; j < cnt; j++) labels[pix[j]] = LINE;
+        continue;
+      }
+      for (let j = 0; j < cnt; j++) labels[pix[j]] = best;
+    }
+  }
+
+  // --- lines where areas meet (outlines of the picture are kept separately)
+  const line = new Uint8Array(n);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x, L = labels[i];
+      if (L === LINE) continue;
+      if (x < W - 1 && labels[i + 1] !== L && labels[i + 1] !== LINE) line[i] = 1;
+      else if (y < H - 1 && labels[i + W] !== L && labels[i + W] !== LINE) line[i] = 1;
+    }
+  }
+  // lines that ended up as dust (left from merged specks) also go
+  for (let i = 0; i < n; i++) if (labels[i] === LINE && !edge[i]) line[i] = 1;
+  const thickness = Math.max(1, Math.round(W / 700));
+  const lines = dilate(line, W, H, thickness);
+
+  // --- draw the new lines, smooth them, then lay the picture's own outlines on top
+  // with their original soft edges (no jagged steps)
+  const raw = mk(W, H);
+  const rctx = raw.getContext('2d');
+  const out = rctx.createImageData(W, H);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const v = lines[i] ? 18 : 255;
+    out.data[p] = v; out.data[p + 1] = v; out.data[p + 2] = v; out.data[p + 3] = 255;
+  }
+  rctx.putImageData(out, 0, 0);
+  const fin = mk(W, H);
+  const fctx = fin.getContext('2d', { willReadFrequently: true });
+  fctx.fillStyle = '#fff'; fctx.fillRect(0, 0, W, H);
+  fctx.filter = 'blur(0.8px)';
+  fctx.drawImage(raw, 0, 0);
+  fctx.filter = 'none';
+  const fd = fctx.getImageData(0, 0, W, H);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    if (!edge[i]) continue;
+    const lum = 0.299 * orig[p] + 0.587 * orig[p + 1] + 0.114 * orig[p + 2];
+    // dark → 18, anything lighter than mid-gray → white, keep the soft edge in between
+    const v = Math.max(18, Math.min(255, (lum - 25) * (237 / 85) + 18));
+    if (v < fd.data[p]) { fd.data[p] = v; fd.data[p + 1] = v; fd.data[p + 2] = v; }
+  }
+  fctx.putImageData(fd, 0, 0);
+  return fin;
+}

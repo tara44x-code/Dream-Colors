@@ -2,7 +2,7 @@
 // Layers (bottom → top): paper (CSS) · paint · preview (live stroke) · line art
 // Works with mouse, pen (pressure) and touch (pinch to zoom / pan).
 
-import { BRUSHES, hexToRgb, lighten, grainPattern } from './brushes.js';
+import { BRUSHES, hexToRgb, lighten, shade, grainPattern, fillPattern } from './brushes.js';
 
 const MAX_SIDE = 1400;
 const HISTORY_BYTES = 90 * 1024 * 1024;
@@ -39,6 +39,9 @@ export class ColoringEngine {
     this.dark = false;
     this.penOnly = false;
     this.penSeen = false;
+    this.sym = 1;            // symmetry: 1 (off), 2 (mirror), 4, 8 (kaleidoscope)
+    this.fillStyle = 'solid'; // solid | gradient | dots | stripes | stars | hearts
+    this.sticker = null;     // HTMLImageElement for the sticker tool
 
     this.undoStack = [];
     this.redoStack = [];
@@ -76,6 +79,7 @@ export class ColoringEngine {
 
     this.paint = mk(W, H); this.paint.className = 'layer paint';
     this.preview = mk(W, H); this.preview.className = 'layer preview';
+    this.nums = mk(W, H); this.nums.className = 'layer nums';
     this.line = mk(W, H); this.line.className = 'layer line';
     this.raw = mk(W, H);
     this.raw2 = mk(W, H);
@@ -89,7 +93,8 @@ export class ColoringEngine {
     this.sheet.innerHTML = '';
     this.sheet.style.width = W + 'px';
     this.sheet.style.height = H + 'px';
-    this.sheet.append(this.paint, this.preview, this.line);
+    this.sheet.append(this.paint, this.nums, this.preview, this.line);
+    this._regionMap = null;
 
     // Analyse line art → boundary map + line alpha
     const tmp = mk(W, H);
@@ -237,7 +242,7 @@ export class ColoringEngine {
 
     const p = this._toCanvas(e);
     const tool = this.tool;
-    if (tool === 'fill' || tool === 'picker') {
+    if (tool === 'fill' || tool === 'picker' || tool === 'sticker') {
       this.pendingTap = { id: e.pointerId, x: e.clientX, y: e.clientY, p };
       return;
     }
@@ -280,6 +285,7 @@ export class ColoringEngine {
       this.pendingTap = null;
       if (e.type === 'pointercancel') return;
       if (this.tool === 'fill') this.fillAt(p.x, p.y);
+      else if (this.tool === 'sticker') this.stickerAt(p.x, p.y);
       else this.pickAt(p.x, p.y);
       return;
     }
@@ -314,6 +320,41 @@ export class ColoringEngine {
     this._applyView();
   }
 
+  // ---------- symmetry ----------
+  _xforms() {
+    const cx = this.W / 2, cy = this.H / 2;
+    const m = (deg, sx, sy) => new DOMMatrix().translate(cx, cy).rotate(deg).scale(sx, sy).translate(-cx, -cy);
+    if (this.sym === 2) return [new DOMMatrix(), m(0, -1, 1)];
+    if (this.sym === 4) return [new DOMMatrix(), m(0, -1, 1), m(0, 1, -1), m(0, -1, -1)];
+    if (this.sym === 8) {
+      const out = [];
+      for (let k = 0; k < 4; k++) { out.push(m(k * 90, 1, 1)); out.push(m(k * 90, -1, 1)); }
+      return out;
+    }
+    return [new DOMMatrix()];
+  }
+
+  _mapPoints(x, y) {
+    return this._xforms().map((M) => {
+      const q = M.transformPoint(new DOMPoint(x, y));
+      return { x: q.x, y: q.y, M };
+    });
+  }
+
+  // grow a bounding box so it covers all symmetric copies
+  _symBox(bb) {
+    if (this.sym === 1) return bb;
+    let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+    for (const M of this._xforms()) {
+      for (const [x, y] of [[bb.x, bb.y], [bb.x + bb.w, bb.y], [bb.x, bb.y + bb.h], [bb.x + bb.w, bb.y + bb.h]]) {
+        const q = M.transformPoint(new DOMPoint(x, y));
+        x1 = Math.min(x1, q.x); y1 = Math.min(y1, q.y); x2 = Math.max(x2, q.x); y2 = Math.max(y2, q.y);
+      }
+    }
+    const x = Math.max(0, Math.floor(x1)), y = Math.max(0, Math.floor(y1));
+    return { x, y, w: Math.max(1, Math.min(this.W, Math.ceil(x2)) - x), h: Math.max(1, Math.min(this.H, Math.ceil(y2)) - y) };
+  }
+
   // ---------- strokes ----------
   _width(e) {
     const brush = BRUSHES[this.tool] || {};
@@ -326,8 +367,22 @@ export class ColoringEngine {
     const brush = BRUSHES[this.tool];
     if (!brush) return;
     this.before = this.pctx.getImageData(0, 0, this.W, this.H);
-    const clip = this.stayInLines && this.tool !== 'eraser' ? this._region(Math.floor(p.x), Math.floor(p.y)) : null;
-    if (clip) this._paintMask(clip);
+    let clip = null;
+    if (this.stayInLines && this.tool !== 'eraser') {
+      const first = this._region(Math.floor(p.x), Math.floor(p.y));
+      if (first) {
+        const regs = [first];
+        if (this.sym > 1) {
+          for (const q of this._mapPoints(p.x, p.y).slice(1)) {
+            if (first.mask[Math.floor(q.y) * this.W + Math.floor(q.x)]) continue;
+            const r = this._region(Math.floor(q.x), Math.floor(q.y));
+            if (r) regs.push(r);
+          }
+        }
+        this._paintMasks(regs);
+        clip = true;
+      }
+    }
     this.rctx.clearRect(0, 0, this.W, this.H);
     this.r2ctx.clearRect(0, 0, this.W, this.H);
     this.vctx.clearRect(0, 0, this.W, this.H);
@@ -418,10 +473,13 @@ export class ColoringEngine {
       ctx.stroke();
     };
     if (b.kind === 'erase') {
-      this.pctx.save();
-      this.pctx.globalCompositeOperation = 'destination-out';
-      draw(this.pctx, '#000', w);
-      this.pctx.restore();
+      for (const M of this._xforms()) {
+        this.pctx.save();
+        this.pctx.setTransform(M);
+        this.pctx.globalCompositeOperation = 'destination-out';
+        draw(this.pctx, '#000', w);
+        this.pctx.restore();
+      }
       return;
     }
     if (b.kind === 'neon') {
@@ -446,7 +504,7 @@ export class ColoringEngine {
     const y = Math.max(0, Math.floor(st.minY - pad));
     const x2 = Math.min(this.W, Math.ceil(st.maxX + pad));
     const y2 = Math.min(this.H, Math.ceil(st.maxY + pad));
-    return { x, y, w: Math.max(1, x2 - x), h: Math.max(1, y2 - y) };
+    return this._symBox({ x, y, w: Math.max(1, x2 - x), h: Math.max(1, y2 - y) });
   }
 
   _composePreview(ctx, st) {
@@ -455,17 +513,23 @@ export class ColoringEngine {
     const bb = this._bbox(st);
     ctx.save();
     ctx.clearRect(bb.x, bb.y, bb.w, bb.h);
+    const xf = this._xforms();
+    const blit = (src) => {
+      if (xf.length === 1) { ctx.drawImage(src, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h); return; }
+      for (const M of xf) { ctx.setTransform(M); ctx.drawImage(src, 0, 0); }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    };
     if (b.glow) {
       ctx.shadowColor = st.color;
       ctx.shadowBlur = Math.max(4, st.maxW * b.glow) * this._shadowScale();
-      ctx.drawImage(this.raw, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
-      if (b.kind === 'neon') ctx.drawImage(this.raw, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+      blit(this.raw);
+      if (b.kind === 'neon') blit(this.raw);
       ctx.shadowBlur = 0;
       ctx.shadowColor = 'transparent';
     } else {
-      ctx.drawImage(this.raw, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+      blit(this.raw);
     }
-    if (b.kind === 'neon') ctx.drawImage(this.raw2, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+    if (b.kind === 'neon') blit(this.raw2);
     if (b.grain) {
       ctx.globalCompositeOperation = 'destination-out';
       ctx.fillStyle = this.grain;
@@ -560,6 +624,34 @@ export class ColoringEngine {
     return { mask, x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1, count };
   }
 
+  _paintMasks(regs, rgb) {
+    this.mctx.clearRect(0, 0, this.W, this.H);
+    const tmp = mk(1, 1);
+    for (const reg of regs) {
+      const img = this._maskImage(reg, rgb);
+      tmp.width = reg.w; tmp.height = reg.h;
+      tmp.getContext('2d').putImageData(img, 0, 0);
+      this.mctx.drawImage(tmp, reg.x, reg.y);
+    }
+  }
+
+  _maskImage(reg, rgb) {
+    const { W } = this;
+    const img = new ImageData(reg.w, reg.h);
+    const d = img.data;
+    const c = rgb || [0, 0, 0];
+    for (let y = 0; y < reg.h; y++) {
+      const srow = (reg.y + y) * W + reg.x;
+      for (let x = 0; x < reg.w; x++) {
+        if (reg.mask[srow + x]) {
+          const p = (y * reg.w + x) * 4;
+          d[p] = c[0]; d[p + 1] = c[1]; d[p + 2] = c[2]; d[p + 3] = 255;
+        }
+      }
+    }
+    return img;
+  }
+
   _paintMask(reg, rgb) {
     const { W } = this;
     const img = new ImageData(reg.w, reg.h);
@@ -580,21 +672,123 @@ export class ColoringEngine {
   }
 
   fillAt(x, y) {
-    const reg = this._region(Math.floor(x), Math.floor(y));
-    if (!reg) return false;
+    const first = this._region(Math.floor(x), Math.floor(y));
+    if (!first) return false;
+    const regs = [first];
+    if (this.sym > 1) {
+      for (const q of this._mapPoints(x, y).slice(1)) {
+        const ix = Math.floor(q.x), iy = Math.floor(q.y);
+        if (ix < 0 || iy < 0 || ix >= this.W || iy >= this.H) continue;
+        if (regs.some((r) => r.mask[iy * this.W + ix])) continue;
+        const r = this._region(ix, iy);
+        if (r) regs.push(r);
+      }
+    }
     this.before = this.pctx.getImageData(0, 0, this.W, this.H);
-    this._paintMask(reg, hexToRgb(this.color));
-    const bb = { x: reg.x, y: reg.y, w: reg.w, h: reg.h };
+    this._paintMasks(regs);
+    let x1 = Infinity, y1 = Infinity, x2 = 0, y2 = 0;
+    for (const r of regs) { x1 = Math.min(x1, r.x); y1 = Math.min(y1, r.y); x2 = Math.max(x2, r.x + r.w); y2 = Math.max(y2, r.y + r.h); }
+    const bb = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+
+    // what goes into the area: plain color, gradient or a pattern
+    const fc = mk(this.W, this.H);
+    const f = fc.getContext('2d');
+    if (this.fillStyle === 'gradient') {
+      for (const r of regs) {
+        const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+        const g = f.createRadialGradient(cx - r.w * 0.15, cy - r.h * 0.2, 0, cx, cy, Math.max(r.w, r.h) * 0.65);
+        g.addColorStop(0, lighten(this.color, 0.55));
+        g.addColorStop(0.55, this.color);
+        g.addColorStop(1, shade(this.color, -0.3));
+        f.fillStyle = g;
+        f.fillRect(r.x, r.y, r.w, r.h);
+      }
+    } else if (this.fillStyle !== 'solid') {
+      f.fillStyle = fillPattern(f, this.fillStyle, this.color, this.dark);
+      f.fillRect(bb.x, bb.y, bb.w, bb.h);
+    } else {
+      f.fillStyle = this.color;
+      f.fillRect(bb.x, bb.y, bb.w, bb.h);
+    }
+    f.globalCompositeOperation = 'destination-in';
+    f.drawImage(this.mask, 0, 0);
+
     this.pctx.save();
     // replace what was there so the new color is clean
     this.pctx.globalCompositeOperation = 'destination-out';
     this.pctx.drawImage(this.mask, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
     this.pctx.globalCompositeOperation = 'source-over';
     this.pctx.globalAlpha = this.opacity;
-    this.pctx.drawImage(this.mask, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+    this.pctx.drawImage(fc, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
     this.pctx.restore();
     this._pushHistory(bb);
     return true;
+  }
+
+  stickerAt(x, y) {
+    const img = this.sticker;
+    if (!img) return false;
+    const size = Math.max(40, this.size * 4);
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    const k = size / Math.max(iw, ih);
+    const w = iw * k, h = ih * k;
+    this.before = this.pctx.getImageData(0, 0, this.W, this.H);
+    for (const M of this._xforms()) {
+      this.pctx.save();
+      this.pctx.setTransform(M);
+      this.pctx.globalAlpha = this.opacity;
+      this.pctx.drawImage(img, x - w / 2, y - h / 2, w, h);
+      this.pctx.restore();
+    }
+    const bb = this._symBox({
+      x: Math.max(0, Math.floor(x - w / 2)), y: Math.max(0, Math.floor(y - h / 2)),
+      w: Math.ceil(Math.min(this.W, x + w / 2) - Math.max(0, x - w / 2)) + 1,
+      h: Math.ceil(Math.min(this.H, y + h / 2) - Math.max(0, y - h / 2)) + 1
+    });
+    bb.w = Math.min(bb.w, this.W - bb.x); bb.h = Math.min(bb.h, this.H - bb.y);
+    this._pushHistory(bb);
+    return true;
+  }
+
+  // share of the colorable area that has paint (0..1)
+  coverage() {
+    const d = this.pctx.getImageData(0, 0, this.W, this.H).data;
+    const b = this.boundary;
+    let tot = 0, painted = 0;
+    for (let i = 0; i < b.length; i += 3) {
+      if (b[i]) continue;
+      tot++;
+      if (d[i * 4 + 3] > 40) painted++;
+    }
+    return tot ? painted / tot : 0;
+  }
+
+  // every closed area: label per pixel, plus size of each
+  regionMap() {
+    if (this._regionMap) return this._regionMap;
+    const { W, H, boundary } = this;
+    const n = W * H;
+    const labels = new Int32Array(n).fill(-1);
+    const sizes = [];
+    const stack = new Int32Array(n);
+    let id = 0;
+    for (let s0 = 0; s0 < n; s0++) {
+      if (boundary[s0] || labels[s0] !== -1) continue;
+      let sp = 0, cnt = 0;
+      stack[sp++] = s0; labels[s0] = id;
+      while (sp) {
+        const i = stack[--sp]; cnt++;
+        const x = i % W;
+        if (x > 0 && !boundary[i - 1] && labels[i - 1] === -1) { labels[i - 1] = id; stack[sp++] = i - 1; }
+        if (x < W - 1 && !boundary[i + 1] && labels[i + 1] === -1) { labels[i + 1] = id; stack[sp++] = i + 1; }
+        if (i >= W && !boundary[i - W] && labels[i - W] === -1) { labels[i - W] = id; stack[sp++] = i - W; }
+        if (i < n - W && !boundary[i + W] && labels[i + W] === -1) { labels[i + W] = id; stack[sp++] = i + W; }
+      }
+      sizes.push(cnt);
+      id++;
+    }
+    this._regionMap = { labels, sizes, count: id };
+    return this._regionMap;
   }
 
   pickAt(x, y) {
