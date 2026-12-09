@@ -152,7 +152,7 @@ export async function loadMinePack() {
     name: { ar: 'رسوماتي الخاصة', en: 'My own drawings' },
     source: 'mine',
     items: rows.map((r) => ({
-      id: r.id, name: r.name, category: 'mine', level: 'kids',
+      id: r.id, name: r.name, category: 'mine', level: r.level === 'adults' ? 'adults' : 'kids',
       lineBlob: r.line, colorBlob: r.color || null
     }))
   };

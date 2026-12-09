@@ -7,7 +7,7 @@ import {
   getUserPackUrls, setUserPackUrls
 } from './packs.js';
 import { store, workKey, addFrame, frameCount, getFrames, clearFrames } from './store.js';
-import { isColorful, toLineArt } from './lineart.js';
+import { isColorful, isPhoto, toLineArt } from './lineart.js';
 import { buildNumbers, drawNumbers } from './numbers.js';
 import { confetti, cheer } from './effects.js';
 import { STICKERS, stickerUrl, stickerImage } from './stickers.js';
@@ -27,6 +27,8 @@ const S = {
   cat: 'all',
   penOnly: ls('dc.penOnly', '0') === '1',
   lock: ls('dc.lock', '0') === '1',
+  unlocked: false,          // a grown-up opened the lock: lasts until the app is closed
+  theme: ls('dc.theme', 'light'),
   recent: JSON.parse(ls('dc.recent', '[]') || '[]'),
   engine: null,
   installPrompt: null,
@@ -37,6 +39,13 @@ const S = {
 
 function ls(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } }
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+
+function applyTheme() {
+  const dark = S.theme === 'dark' || (S.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const m = document.querySelector('meta[name=theme-color]');
+  if (m) m.content = dark ? '#0E0B1E' : '#5B3DF5';
+}
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -70,6 +79,9 @@ const ICON = {
   play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14l12-7z"/></svg>',
   page: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 14c2-3 4 1 6-2"/></svg>',
   lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+  unlock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></svg>',
+  pen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
+  swap: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4L3 8l4 4"/><path d="M3 8h14"/><path d="M17 20l4-4-4-4"/><path d="M21 16H7"/></svg>',
   key: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M18 5l2 2"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14-5l-2 2"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14 5l2-2"/><path d="M20 20v-4h-4"/></svg>'
 };
@@ -154,13 +166,18 @@ function modal(html, cls = '') {
   wrap.innerHTML = `<div class="modal ${cls}" role="dialog" aria-modal="true">${html}</div>`;
   document.body.appendChild(wrap);
   const close = () => wrap.remove();
-  wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+  const opened = Date.now();
+  // ignore the tap that ends a long press (it lands on the backdrop right after opening)
+  wrap.addEventListener('click', (e) => { if (e.target === wrap && Date.now() - opened > 500) close(); });
   return { el: wrap.firstElementChild, close };
 }
 
 // Grown-up check before settings or deleting, when the parent lock is on
+function isLocked() { return S.lock && !S.unlocked; }
+function curMode() { return isLocked() ? 'kids' : S.mode; }
+
 function parentGate(force) {
-  if (!S.lock && !force) return Promise.resolve(true);
+  if (!isLocked() && !force) return Promise.resolve(true);
   return new Promise((resolve) => {
     const a = 3 + Math.floor(Math.random() * 7), b = 3 + Math.floor(Math.random() * 7);
     const m = modal(`
@@ -175,7 +192,7 @@ function parentGate(force) {
     m.el.querySelector('#gateNo').onclick = () => done(false);
     m.el.querySelector('#gateForm').onsubmit = (e) => {
       e.preventDefault();
-      if (Number(m.el.querySelector('#gateIn').value) === a * b) done(true);
+      if (Number(m.el.querySelector('#gateIn').value) === a * b) { if (S.lock) S.unlocked = true; done(true); }
       else { toast(t('wrongAnswer')); done(false); }
     };
     setTimeout(() => m.el.querySelector('#gateIn').focus(), 50);
@@ -223,7 +240,7 @@ async function createBlankPage() {
   const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
   const mine = (await store.all('mine')).filter((m) => m.blank).length;
   const id = 'b' + Date.now().toString(36);
-  await store.put('mine', { id, name: `${t('blankName')} ${mine + 1}`, line: blob, color: null, created: Date.now(), blank: true });
+  await store.put('mine', { id, name: `${t('blankName')} ${mine + 1}`, line: blob, color: null, created: Date.now(), blank: true, level: curMode() === 'adults' ? 'adults' : 'kids' });
   await reloadPacks();
   go(`#/color/mine/${id}`);
 }
@@ -316,19 +333,27 @@ function navBar(active) {
 
 function bindNav() {
   const s = app.querySelector('[data-nav="settings"]');
-  if (s && S.lock) {
+  if (s && isLocked()) {
     s.addEventListener('click', async (e) => {
       e.preventDefault();
-      if (await parentGate()) { S.gatePassed = Date.now(); go('#/settings'); }
+      if (await parentGate()) go('#/settings');
     });
   }
+  const lb = document.getElementById('lockBtn');
+  if (lb) lb.onclick = async () => {
+    if (isLocked()) { if (await parentGate()) { toast(t('unlockedMsg')); route(); } }
+    else { S.unlocked = false; toast(t('lockOn')); go('#/'); route(); }
+  };
 }
 
 function header() {
   const other = getLang() === 'ar' ? 'en' : 'ar';
   return `<header class="app-header">
     <div class="brand"><span class="brand-logo">${ICON.logo}</span><span class="brand-name">${t('appName')}</span></div>
-    <button class="pill-btn" id="langBtn" type="button" aria-label="${other === 'en' ? 'English' : 'العربية'}">${other === 'en' ? 'EN' : 'ع'}</button>
+    <div class="head-btns">
+      ${S.lock ? `<button class="pill-btn lock-btn${isLocked() ? '' : ' open'}" id="lockBtn" type="button" aria-label="${isLocked() ? t('unlock') : t('relock')}" title="${isLocked() ? t('unlock') : t('relock')}">${isLocked() ? ICON.lock : ICON.unlock}</button>` : ''}
+      <button class="pill-btn" id="langBtn" type="button" aria-label="${other === 'en' ? 'English' : 'العربية'}">${other === 'en' ? 'EN' : 'ع'}</button>
+    </div>
   </header>`;
 }
 
@@ -344,7 +369,8 @@ function viewLibrary() {
   const modes = [['kids', t('kids')], ['adults', t('adults')], ['all', t('all')]];
   const items = [];
   for (const p of S.packs) for (const it of p.items) items.push({ pack: p, item: it });
-  const visible = items.filter(({ item }) => S.mode === 'all' || item.level === S.mode || item.category === 'mine');
+  const mode = curMode();
+  const visible = items.filter(({ item }) => mode === 'all' || item.level === mode);
   const cats = ['all', ...new Set(visible.map(({ item }) => item.category))];
   if (!cats.includes(S.cat)) S.cat = 'all';
   const shown = visible.filter(({ item }) => S.cat === 'all' || item.category === S.cat);
@@ -355,9 +381,9 @@ function viewLibrary() {
     <main class="page-body">
       ${updateBanner()}
       <h1 class="hello">${t('whatToColor')}</h1>
-      <div class="segmented" role="group" aria-label="${t('mode')}">
+      ${isLocked() ? '' : `<div class="segmented" role="group" aria-label="${t('mode')}">
         ${modes.map(([id, label]) => `<button type="button" data-mode="${id}" class="${S.mode === id ? 'on' : ''}" aria-pressed="${S.mode === id}">${label}</button>`).join('')}
-      </div>
+      </div>`}
       <div class="chips" role="group">
         ${cats.map((c) => `<button type="button" class="chip${S.cat === c ? ' on' : ''}" data-cat="${esc(c)}" aria-pressed="${S.cat === c}">${c === 'all' ? t('all') : esc(t('categories.' + c) || c)}</button>`).join('')}
       </div>
@@ -366,7 +392,7 @@ function viewLibrary() {
         ${shown.map(({ pack, item }) => {
           const w = S.works.get(workKey(pack.id, item.id));
           const img = w ? workThumb(w) : thumbUrl(item);
-          return `<a class="card" href="#/color/${encodeURIComponent(pack.id)}/${encodeURIComponent(item.id)}">
+          return `<a class="card" href="#/color/${encodeURIComponent(pack.id)}/${encodeURIComponent(item.id)}"${pack.id === 'mine' ? ` data-mine="${esc(item.id)}"` : ''}>
             <div class="card-img${w ? ' has-work' : ''}"><img src="${esc(img)}" alt="" loading="lazy"></div>
             <div class="card-title">${esc(L(item.name))}</div>
             <div class="card-meta"><span class="lvl ${item.level}">${t('levels.' + item.level)}</span>${w ? `<span class="badge">${t('continueArt')}</span>` : ''}</div>
@@ -384,9 +410,84 @@ function viewLibrary() {
   app.querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => { S.cat = b.dataset.cat; viewLibrary(); });
   document.getElementById('blankBtn').onclick = createBlankPage;
   const imp = app.querySelector('a[href="#/settings?import"]');
-  if (imp && S.lock) imp.addEventListener('click', async (e) => {
+  if (imp && isLocked()) imp.addEventListener('click', async (e) => {
     e.preventDefault();
-    if (await parentGate()) { S.gatePassed = Date.now(); go('#/settings?import'); }
+    if (await parentGate()) go('#/settings?import');
+  });
+  bindLongPress();
+}
+
+// ---- long press (or right click) on your own drawing: rename, move, delete for good
+function bindLongPress() {
+  app.querySelectorAll('[data-mine]').forEach((card) => {
+    let timer = 0, fired = false, sx = 0, sy = 0;
+    const start = (e) => {
+      fired = false; sx = e.clientX; sy = e.clientY;
+      clearTimeout(timer);
+      timer = setTimeout(() => { fired = true; navigator.vibrate?.(30); mineMenu(card.dataset.mine); }, 550);
+    };
+    const cancel = () => clearTimeout(timer);
+    card.addEventListener('pointerdown', start);
+    card.addEventListener('pointermove', (e) => { if (Math.hypot(e.clientX - sx, e.clientY - sy) > 10) cancel(); });
+    card.addEventListener('pointerup', cancel);
+    card.addEventListener('pointercancel', cancel);
+    card.addEventListener('pointerleave', cancel);
+    card.addEventListener('click', (e) => { if (fired) { e.preventDefault(); fired = false; } });
+    card.addEventListener('contextmenu', (e) => { e.preventDefault(); cancel(); mineMenu(card.dataset.mine); });
+  });
+}
+
+async function mineMenu(id) {
+  const rec = await store.get('mine', id);
+  if (!rec) return;
+  const level = rec.level === 'adults' ? 'adults' : 'kids';
+  const m = modal(`
+    <div class="modal-head">${ICON.image}<h2>${esc(rec.name)}</h2><button type="button" class="icon-btn small" id="mmClose" aria-label="${t('cancel')}">${ICON.close}</button></div>
+    <div class="action-list">
+      <button type="button" id="mmRename">${ICON.pen}<span>${t('rename')}</span></button>
+      <button type="button" id="mmMove">${ICON.swap}<span>${level === 'kids' ? t('moveAdults') : t('moveKids')}</span></button>
+      <button type="button" id="mmDelete" class="danger">${ICON.trash}<span>${t('deleteForever')}</span></button>
+    </div>`, 'small');
+  m.el.querySelector('#mmClose').onclick = m.close;
+  m.el.querySelector('#mmRename').onclick = async () => {
+    m.close();
+    const name = await askText(t('rename'), rec.name);
+    if (!name) return;
+    rec.name = name;
+    await store.put('mine', rec);
+    await reloadPacks(); route();
+  };
+  m.el.querySelector('#mmMove').onclick = async () => {
+    m.close();
+    if (!(await parentGate())) return;
+    rec.level = level === 'kids' ? 'adults' : 'kids';
+    await store.put('mine', rec);
+    await reloadPacks(); route();
+    toast(t('moved'));
+  };
+  m.el.querySelector('#mmDelete').onclick = async () => {
+    m.close();
+    if (!(await parentGate())) return;
+    if (!(await confirmBox(t('deleteForeverAsk')))) return;
+    const key = workKey('mine', id);
+    await store.del('mine', id);
+    await store.del('works', key);
+    await clearFrames(key).catch(() => {});
+    S.works.delete(key);
+    S.lineCache.delete(key);
+    await reloadPacks(); route();
+    toast(t('deleted'));
+  };
+}
+
+function askText(title, value) {
+  return new Promise((resolve) => {
+    const m = modal(`<div class="modal-head"><h2>${esc(title)}</h2></div>
+      <form class="form" id="atForm"><input type="text" id="atIn" maxlength="40" required value="${esc(value)}" aria-label="${esc(title)}">
+      <div class="row-btns"><button class="btn" type="submit">${t('ok')}</button><button class="btn ghost" type="button" id="atNo">${t('cancel')}</button></div></form>`, 'small');
+    m.el.querySelector('#atNo').onclick = () => { m.close(); resolve(null); };
+    m.el.querySelector('#atForm').onsubmit = (e) => { e.preventDefault(); const v = m.el.querySelector('#atIn').value.trim(); m.close(); resolve(v || null); };
+    setTimeout(() => m.el.querySelector('#atIn').select(), 50);
   });
 }
 
@@ -400,7 +501,7 @@ async function viewColor(packId, itemId) {
   }
   const { pack, item } = found;
   const key = workKey(pack.id, item.id);
-  const toolMode = S.mode === 'kids' ? 'kids' : 'adults';
+  const toolMode = curMode() === 'kids' ? 'kids' : 'adults';
   const tools = TOOL_ORDER[toolMode];
 
   app.innerHTML = `
@@ -416,6 +517,10 @@ async function viewColor(packId, itemId) {
       <div class="menu" id="moreMenu" role="menu" hidden>
         <button type="button" role="menuitemcheckbox" id="paperBtn" aria-checked="false">${ICON.moon}<span>${t('darkPaper')}</span></button>
         <button type="button" role="menuitem" id="videoBtn">${ICON.film}<span>${t('timelapse')}</span></button>
+        <div class="menu-detail" id="detailRow" hidden>
+          <span>${t('detail')}</span>
+          <div class="sym">${['low', 'medium', 'high'].map((d) => `<button type="button" data-detail="${d}">${t('details.' + d)}</button>`).join('')}</div>
+        </div>
         <button type="button" role="menuitem" id="clearBtn" class="danger">${ICON.trash}<span>${t('clear')}</span></button>
       </div>
     </div>
@@ -747,6 +852,26 @@ async function viewColor(packId, itemId) {
   setColor(st.color, false);
   updateSizeDot();
 
+  function markDetail(d) {
+    app.querySelectorAll('[data-detail]').forEach((b) => { const on = b.dataset.detail === d; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  }
+  app.querySelectorAll('[data-detail]').forEach((b) => b.onclick = async () => {
+    if (!st.conv || b.dataset.detail === st.conv.detail) { closeMenu(); return; }
+    closeMenu();
+    if (!engine.isBlank() && !(await confirmBox(t('detailAsk')))) return;
+    toast(t('converting'));
+    await nextFrame();
+    const d = b.dataset.detail;
+    st.conv.line = toLineArt(st.conv.src, { detail: d });
+    st.conv.detail = d;
+    lsSet('dc.detail.' + key, d);
+    engine.setLineArt(st.conv.line);
+    st.numbers = null; st.numbersCache = null;
+    $('numLeft').hidden = true;
+    markDetail(d);
+    dirty = true; scheduleSave();
+  });
+
   // ---- load the drawing
   try {
     let [line, color] = await Promise.all([lineImage(item), colorImage(item).catch(() => null)]);
@@ -756,14 +881,17 @@ async function viewColor(packId, itemId) {
       if (S.lineCache.has(cacheKey)) {
         const c = S.lineCache.get(cacheKey);
         color = color || c.color; line = c.line;
+        st.conv = c;
       } else if (!color && isColorful(line)) {
         // a colored picture: draw the coloring page from it, keep the picture as the reference
         $('loadMsg').textContent = t('converting');
         await nextFrame();
         const src = line;
-        line = toLineArt(src);
+        const detail = ls('dc.detail.' + cacheKey, 'medium');
+        line = toLineArt(src, { detail });
         color = color || src;
-        S.lineCache.set(cacheKey, { line, color });
+        st.conv = { line, color, src, detail };
+        S.lineCache.set(cacheKey, st.conv);
       }
     }
     if (!alive) return;
@@ -782,6 +910,10 @@ async function viewColor(packId, itemId) {
     }
     try { st.frames = await frameCount(key); } catch (e) { st.frames = 0; }
     if (!alive) return;
+    if (st.conv && st.conv.src && isPhoto(st.conv.src)) {
+      $('detailRow').hidden = false;
+      markDetail(st.conv.detail);
+    }
     if (color) {
       st.refImg = color;
       setupReference(color);
@@ -912,9 +1044,8 @@ async function viewGallery() {
 
 // ---------------------------------------------------------------- settings
 async function viewSettings() {
-  if (S.lock && !(S.gatePassed && Date.now() - S.gatePassed < 60000)) {
+  if (isLocked()) {
     if (!(await parentGate())) return go('#/');
-    S.gatePassed = Date.now();
   }
   const userUrls = getUserPackUrls();
   const builtin = S.packs.filter((p) => p.source === 'builtin');
@@ -936,6 +1067,10 @@ async function viewSettings() {
           <label>${t('importName')}<input type="text" id="impName" required maxlength="40"></label>
           <label>${t('importLine')}<input type="file" id="impLine" accept="image/*" required></label>
           <label>${t('importColor')}<input type="file" id="impColor" accept="image/*"></label>
+          <fieldset class="level-pick"><legend>${t('forWho')}</legend>
+            <label><input type="radio" name="impLevel" value="kids" checked><span>${t('kids')}</span></label>
+            <label><input type="radio" name="impLevel" value="adults"><span>${t('adults')}</span></label>
+          </fieldset>
           <button class="btn" type="submit">${ICON.image}${t('importGo')}</button>
         </form>
       </section>
@@ -945,6 +1080,10 @@ async function viewSettings() {
         <div class="segmented">
           <button type="button" data-lang="ar" class="${getLang() === 'ar' ? 'on' : ''}" aria-pressed="${getLang() === 'ar'}">العربية</button>
           <button type="button" data-lang="en" class="${getLang() === 'en' ? 'on' : ''}" aria-pressed="${getLang() === 'en'}">English</button>
+        </div>
+        <h2>${t('theme')}</h2>
+        <div class="segmented">
+          ${[['light', t('themeLight')], ['dark', t('themeDark')], ['auto', t('themeAuto')]].map(([id, l]) => `<button type="button" data-theme-pick="${id}" class="${S.theme === id ? 'on' : ''}" aria-pressed="${S.theme === id}">${l}</button>`).join('')}
         </div>
         <label class="switch row"><input type="checkbox" id="penOnly" ${S.penOnly ? 'checked' : ''}><span class="switch-ui" aria-hidden="true"></span><span>${t('penOnly')}</span></label>
         <label class="switch row"><input type="checkbox" id="lockSw" ${S.lock ? 'checked' : ''}><span class="switch-ui" aria-hidden="true"></span><span>${t('parentLock')}</span></label>
@@ -983,14 +1122,17 @@ async function viewSettings() {
   if (openImport) document.getElementById('importBox').scrollIntoView({ block: 'start' });
 
   app.querySelectorAll('[data-lang]').forEach((b) => b.onclick = () => { setLang(b.dataset.lang); viewSettings(); });
+  app.querySelectorAll('[data-theme-pick]').forEach((b) => b.onclick = () => {
+    S.theme = b.dataset.themePick; lsSet('dc.theme', S.theme); applyTheme(); viewSettings();
+  });
   document.getElementById('penOnly').onchange = (e) => { S.penOnly = e.target.checked; lsSet('dc.penOnly', S.penOnly ? '1' : '0'); };
   document.getElementById('lockSw').onchange = async (e) => {
     const on = e.target.checked;
-    if (on && !(await parentGate(true))) { e.target.checked = false; return; }
     S.lock = on;
+    S.unlocked = on;          // the grown-up who turned it on stays in until the app closes
     lsSet('dc.lock', on ? '1' : '0');
-    S.gatePassed = Date.now();
-    toast(on ? t('lockOn') : t('lockOff'));
+    toast(on ? t('lockSet') : t('lockOff'));
+    viewSettings();
   };
   app.querySelectorAll('[data-rm]').forEach((b) => b.onclick = async () => {
     setUserPackUrls(getUserPackUrls().filter((u) => u !== b.dataset.rm));
@@ -1018,9 +1160,11 @@ async function viewSettings() {
     const name = document.getElementById('impName').value.trim();
     const line = document.getElementById('impLine').files[0];
     const color = document.getElementById('impColor').files[0] || null;
+    const level = (app.querySelector('input[name=impLevel]:checked') || {}).value === 'adults' ? 'adults' : 'kids';
     if (!name || !line) return;
     const id = 'm' + Date.now().toString(36);
-    await store.put('mine', { id, name, line, color, created: Date.now() });
+    await store.put('mine', { id, name, line, color, level, created: Date.now() });
+    if (level === 'adults' && S.mode === 'kids') { S.mode = 'adults'; lsSet('dc.mode', 'adults'); }
     await reloadPacks();
     go(`#/color/mine/${id}`);
   };
@@ -1046,9 +1190,21 @@ async function boot() {
   // tell the updater this version started fine (otherwise it rolls back after 10 s)
   try { const U = updater(); if (U) U.notifyAppReady(); } catch (e) { /* ignore */ }
   applyDir();
+  applyTheme();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
+  // leaving the app for a while locks it again
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+    else if (S.lock && S.unlocked && hiddenAt && Date.now() - hiddenAt > 60000) {
+      S.unlocked = false;
+      if (!location.hash.startsWith('#/color')) { go('#/'); route(); }
+    }
+  });
   route();
   await Promise.all([reloadPacks(), refreshWorks()]);
-  route();
+  // the settings page does not need the drawings: don't redraw it (it would clear what is being typed)
+  if (!location.hash.startsWith('#/settings')) route();
   if ('serviceWorker' in navigator && location.protocol === 'https:' && !isNative()) {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw', e));
   }

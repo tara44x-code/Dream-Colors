@@ -115,6 +115,150 @@ function kmeans(data, n, K, iters) {
   return C;
 }
 
+// Photos (lots of fine texture) need a different, much simpler treatment than drawings
+export function isPhoto(img) {
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+  const k = 300 / Math.max(iw, ih);
+  const w = Math.max(2, Math.round(iw * k)), h = Math.max(2, Math.round(ih * k));
+  const c = mk(w, h);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data;
+  const L = new Float32Array(w * h);
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) L[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+  let busy = 0, flat = 0;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const g = Math.abs(L[i + 1] - L[i - 1]) + Math.abs(L[i + w] - L[i - w]);
+      if (g > 24) busy++;
+      else if (g < 4) flat++;
+    }
+  }
+  const n = (w - 2) * (h - 2);
+  // drawings have large flat areas; photos have texture almost everywhere
+  return flat / n < 0.45 && busy / n > 0.18;
+}
+
+function modeFilter(labels, W, H, K, passes) {
+  let src = labels;
+  for (let pass = 0; pass < passes; pass++) {
+    const out = new Uint8Array(src.length);
+    const cnt = new Uint16Array(K);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        cnt.fill(0);
+        for (let dy = -2; dy <= 2; dy++) {
+          const yy = Math.min(H - 1, Math.max(0, y + dy));
+          for (let dx = -2; dx <= 2; dx++) {
+            const xx = Math.min(W - 1, Math.max(0, x + dx));
+            cnt[src[yy * W + xx]]++;
+          }
+        }
+        let best = src[y * W + x], bv = 0;
+        for (let q = 0; q < K; q++) if (cnt[q] > bv) { bv = cnt[q]; best = q; }
+        out[y * W + x] = best;
+      }
+    }
+    src = out;
+  }
+  return src;
+}
+
+function mergeSpecks(labels, W, H, K, minArea, passes) {
+  const n = W * H;
+  const seen = new Uint8Array(n), stack = new Int32Array(n), pix = new Int32Array(n);
+  for (let pass = 0; pass < passes; pass++) {
+    seen.fill(0);
+    for (let s = 0; s < n; s++) {
+      if (seen[s]) continue;
+      const L = labels[s];
+      let sp = 0, cnt = 0;
+      stack[sp++] = s; seen[s] = 1;
+      while (sp) {
+        const i = stack[--sp]; pix[cnt++] = i;
+        const x = i % W;
+        if (x > 0 && !seen[i - 1] && labels[i - 1] === L) { seen[i - 1] = 1; stack[sp++] = i - 1; }
+        if (x < W - 1 && !seen[i + 1] && labels[i + 1] === L) { seen[i + 1] = 1; stack[sp++] = i + 1; }
+        if (i >= W && !seen[i - W] && labels[i - W] === L) { seen[i - W] = 1; stack[sp++] = i - W; }
+        if (i < n - W && !seen[i + W] && labels[i + W] === L) { seen[i + W] = 1; stack[sp++] = i + W; }
+      }
+      if (cnt >= minArea) continue;
+      const votes = new Uint32Array(K);
+      for (let j = 0; j < cnt; j++) {
+        const i = pix[j], x = i % W;
+        if (x > 0) votes[labels[i - 1]]++;
+        if (x < W - 1) votes[labels[i + 1]]++;
+        if (i >= W) votes[labels[i - W]]++;
+        if (i < n - W) votes[labels[i + W]]++;
+      }
+      votes[L] = 0;
+      let best = -1, bv = 0;
+      for (let q = 0; q < K; q++) if (votes[q] > bv) { bv = votes[q]; best = q; }
+      if (best >= 0) for (let j = 0; j < cnt; j++) labels[pix[j]] = best;
+    }
+  }
+}
+
+// photo → sketch lines that follow the real shapes (XDoG edge filter), cleaned up
+function photoToLineArt(img, W, H, detail) {
+  const n = W * H;
+  const sig = Math.max(1.2, W / (detail === 'high' ? 800 : detail === 'low' ? 560 : 650));
+  // less detail = only the strongest edges
+  const eps = detail === 'high' ? -1.4 : detail === 'low' ? -5.5 : -2.6;
+  const grab = (blur) => {
+    const c = mk(W, H);
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+    x.filter = `grayscale(1) contrast(1.15) blur(${blur}px)`;
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(img, 0, 0, W, H);
+    const d = x.getImageData(0, 0, W, H).data;
+    const L = new Float32Array(n);
+    for (let i = 0; i < n; i++) L[i] = d[i * 4];
+    return L;
+  };
+  const g1 = grab(sig), g2 = grab(sig * 1.6);
+  let line = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const D = g1[i] - 0.985 * g2[i];
+    line[i] = D < eps ? 1 : 0;
+  }
+  // join small gaps, then drop dust
+  line = erode(dilate(line, W, H, 1), W, H, 1);
+  const seen = new Uint8Array(n), stack = new Int32Array(n), pix = new Int32Array(n);
+  const minDust = Math.round(n * (detail === 'low' ? 0.00025 : detail === 'high' ? 0.00003 : 0.00008));
+  for (let s0 = 0; s0 < n; s0++) {
+    if (!line[s0] || seen[s0]) continue;
+    let sp = 0, cnt = 0;
+    stack[sp++] = s0; seen[s0] = 1;
+    while (sp) {
+      const i = stack[--sp]; pix[cnt++] = i;
+      const x = i % W;
+      for (const j of [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W]) {
+        if (j >= 0 && j < n && line[j] && !seen[j]) { seen[j] = 1; stack[sp++] = j; }
+      }
+    }
+    if (cnt < minDust) for (let j = 0; j < cnt; j++) line[pix[j]] = 0;
+  }
+  const raw = mk(W, H);
+  const rctx = raw.getContext('2d');
+  const out = rctx.createImageData(W, H);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const v = line[i] ? 18 : 255;
+    out.data[p] = v; out.data[p + 1] = v; out.data[p + 2] = v; out.data[p + 3] = 255;
+  }
+  rctx.putImageData(out, 0, 0);
+  const fin = mk(W, H);
+  const fctx = fin.getContext('2d');
+  fctx.fillStyle = '#fff'; fctx.fillRect(0, 0, W, H);
+  fctx.filter = 'blur(0.7px)';
+  fctx.drawImage(raw, 0, 0);
+  fctx.filter = 'none';
+  return fin;
+}
+
 // Returns a canvas: black lines on white, ready for the coloring engine.
 export function toLineArt(img, opts = {}) {
   const K = opts.colors || 14;
@@ -122,6 +266,7 @@ export function toLineArt(img, opts = {}) {
   const long = Math.max(iw, ih);
   const k = Math.min(MAX_SIDE, Math.max(1400, long)) / long;
   const W = Math.round(iw * k), H = Math.round(ih * k), n = W * H;
+  if (opts.photo ?? isPhoto(img)) return photoToLineArt(img, W, H, opts.detail || 'medium');
 
   const base = mk(W, H);
   const bctx = base.getContext('2d', { willReadFrequently: true });
