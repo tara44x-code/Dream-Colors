@@ -369,3 +369,4 @@ button.card { border: 0; font: inherit; color: inherit; text-align: start; curso
 :root[data-theme=dark] .modal-wrap { background: rgba(5, 3, 15, .65); }
 :root[data-theme=dark] .hello { text-shadow: 0 0 22px rgba(139,108,255,.35); }
 :root[data-theme=dark] .tool[data-tool=neon] .tool-ico { color: var(--neon-2); }
+.small-log { font-size: 12px; opacity: .8; overflow-wrap: anywhere; }

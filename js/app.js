@@ -7,7 +7,7 @@ import {
   getUserPackUrls, setUserPackUrls
 } from './packs.js';
 import { store, workKey, addFrame, frameCount, getFrames, clearFrames } from './store.js';
-import { isColorful, isPhoto, toLineArt } from './lineart.js';
+import { classify, isPhoto, toLineArt } from './lineart.js';
 import { buildNumbers, drawNumbers } from './numbers.js';
 import { confetti, cheer } from './effects.js';
 import { STICKERS, stickerUrl, stickerImage } from './stickers.js';
@@ -260,10 +260,12 @@ async function liveUpdate() {
     const rel = await r.json();
     const latest = Number(String(rel.tag_name || '').split('.').pop());
     if (!(latest > Number(S.build))) return false;
-    const hasWeb = (rel.assets || []).some((a) => a.name === 'web.zip');
-    if (!hasWeb) return false;
+    const web = (rel.assets || []).find((a) => a.name === 'web.zip');
+    if (!web) { setUpdState('no web.zip in ' + rel.tag_name); return false; }
     toast(t('updating'), 4000);
-    const bundle = await U.download({ url: `${REPO_URL}/releases/download/${rel.tag_name}/web.zip`, version: '1.' + latest });
+    setUpdState('downloading 1.' + latest);
+    const bundle = await U.download({ url: web.browser_download_url || `${REPO_URL}/releases/download/${rel.tag_name}/web.zip`, version: '1.' + latest });
+    setUpdState('downloaded 1.' + latest + ' (' + bundle.id + ')');
     if (location.hash.startsWith('#/color')) {
       await U.next({ id: bundle.id });   // used the next time the app opens: no interruption
       toast(t('updateNext'), 4000);
@@ -273,8 +275,14 @@ async function liveUpdate() {
     return true;
   } catch (e) {
     console.warn('live update failed', e);
+    setUpdState('error: ' + (e && (e.message || e.code) || e));
     return false;
   }
+}
+
+// last update attempt, shown in Settings so a problem can be reported
+function setUpdState(msg) {
+  lsSet('dc.updState', new Date().toLocaleString() + ' — ' + msg);
 }
 
 async function checkUpdate() {
@@ -882,7 +890,8 @@ async function viewColor(packId, itemId) {
         const c = S.lineCache.get(cacheKey);
         color = color || c.color; line = c.line;
         st.conv = c;
-      } else if (!color && isColorful(line)) {
+      } else if (classify(line).kind !== 'lineart') {
+        // a colored picture or a photo (even a gray one): draw the coloring page from it
         // a colored picture: draw the coloring page from it, keep the picture as the reference
         $('loadMsg').textContent = t('converting');
         await nextFrame();
@@ -1110,6 +1119,7 @@ async function viewSettings() {
           <strong>${t('appName')}</strong>
           <p>${t('about')}</p>
           <p class="hint">${t('version')}: <span dir="ltr">${S.build ? '1.' + S.build : 'web'}</span></p>
+          ${isNative() ? `<p class="hint small-log" dir="ltr">${esc(ls('dc.updState', ''))}</p>` : ''}
         </div>
         ${isNative() ? `<button class="btn ghost" id="checkUpd" type="button">${ICON.refresh}${t('checkUpdate')}</button>` : ''}
         ${S.installPrompt ? `<button class="btn" id="installBtn" type="button">${t('install')}</button>` : ''}

@@ -34,6 +34,30 @@ export function isColorful(img) {
   return colored / (w * h) > 0.05;
 }
 
+// What kind of picture is it?  'lineart' (ready to color) · 'cartoon' (flat colors) · 'photo'
+export function classify(img) {
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+  const k = Math.min(1, 800 / Math.max(iw, ih));
+  const w = Math.max(2, Math.round(iw * k)), h = Math.max(2, Math.round(ih * k));
+  const c = mk(w, h);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data;
+  let white = 0, mid = 0, colored = 0;
+  const n = w * h;
+  for (let i = 0; i < d.length; i += 4) {
+    const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
+    const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    if (mx > 60 && mx - mn > 45 && (mx - mn) / mx > 0.25) colored++;
+    if (lum > 215) white++;
+    else if (lum > 80) mid++;
+  }
+  const stats = { white: white / n, mid: mid / n, colored: colored / n };
+  if (stats.colored < 0.05 && stats.white > 0.45 && stats.mid < 0.3) return { kind: 'lineart', stats };
+  return { kind: isPhoto(img) ? 'photo' : 'cartoon', stats };
+}
+
 // integral-image helpers for fast square erosion / dilation of a 0/1 mask
 function boxCount(mask, W, H, r) {
   const I = new Uint32Array((W + 1) * (H + 1));
@@ -207,17 +231,52 @@ function photoToLineArt(img, W, H, detail) {
   const sig = Math.max(1.2, W / (detail === 'high' ? 800 : detail === 'low' ? 560 : 650));
   // less detail = only the strongest edges
   const eps = detail === 'high' ? -1.4 : detail === 'low' ? -5.5 : -2.6;
+
+  // 1) gray picture with a little extra contrast
+  const base = mk(W, H);
+  const bx = base.getContext('2d', { willReadFrequently: true });
+  bx.fillStyle = '#fff'; bx.fillRect(0, 0, W, H);
+  bx.imageSmoothingQuality = 'high';
+  bx.filter = 'grayscale(1) contrast(1.15)';
+  bx.drawImage(img, 0, 0, W, H);
+  bx.filter = 'none';
+  const bd = bx.getImageData(0, 0, W, H);
+  // 2) smart smoothing: wipe out texture (grass, stone, noise) but keep the real outlines
+  //    (bilateral filter: neighbours only count when their brightness is close)
+  const L = new Float32Array(n);
+  for (let i = 0; i < n; i++) L[i] = bd.data[i * 4];
+  const S = new Float32Array(n);
+  const R = 3, rs2 = 2 * 22 * 22;
+  const wsp = [];
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) wsp.push([dx, dy, Math.exp(-(dx * dx + dy * dy) / (2 * 2.2 * 2.2))]);
+  const rng = new Float32Array(256);
+  for (let v = 0; v < 256; v++) rng[v] = Math.exp(-(v * v) / rs2);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x, c = L[i];
+      let sum = 0, wsum = 0;
+      for (let k = 0; k < wsp.length; k++) {
+        const xx = x + wsp[k][0], yy = y + wsp[k][1];
+        if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+        const v = L[yy * W + xx];
+        const w = wsp[k][2] * rng[Math.min(255, Math.abs(v - c) | 0)];
+        sum += v * w; wsum += w;
+      }
+      S[i] = sum / wsum;
+    }
+  }
+  for (let i = 0; i < n; i++) { const v = S[i]; bd.data[i * 4] = bd.data[i * 4 + 1] = bd.data[i * 4 + 2] = v; }
+  bx.putImageData(bd, 0, 0);
+  // 3) difference of two blurs (XDoG) → line where brightness steps
   const grab = (blur) => {
     const c = mk(W, H);
     const x = c.getContext('2d', { willReadFrequently: true });
-    x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
-    x.filter = `grayscale(1) contrast(1.15) blur(${blur}px)`;
-    x.imageSmoothingQuality = 'high';
-    x.drawImage(img, 0, 0, W, H);
+    x.filter = `blur(${blur}px)`;
+    x.drawImage(base, 0, 0);
     const d = x.getImageData(0, 0, W, H).data;
-    const L = new Float32Array(n);
-    for (let i = 0; i < n; i++) L[i] = d[i * 4];
-    return L;
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i++) out[i] = d[i * 4];
+    return out;
   };
   const g1 = grab(sig), g2 = grab(sig * 1.6);
   let line = new Uint8Array(n);
@@ -225,6 +284,53 @@ function photoToLineArt(img, W, H, detail) {
     const D = g1[i] - 0.985 * g2[i];
     line[i] = D < eps ? 1 : 0;
   }
+  // 4) outline the big light and dark masses too (a dark figure on a dark ground keeps its shape)
+  {
+    const big = grab(sig * 3.5);
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < n; i++) hist[big[i] | 0]++;
+    // Otsu: the brightness that best splits the picture in two
+    let sum = 0; for (let v = 0; v < 256; v++) sum += v * hist[v];
+    let sB = 0, wB = 0, best = 0, th = 128;
+    for (let v = 0; v < 256; v++) {
+      wB += hist[v]; if (!wB) continue;
+      const wF = n - wB; if (!wF) break;
+      sB += v * hist[v];
+      const mB = sB / wB, mF = (sum - sB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > best) { best = between; th = v; }
+    }
+    const mass = new Uint8Array(n);
+    for (let i = 0; i < n; i++) mass[i] = big[i] < th ? 1 : 0;
+    // drop small blobs so only real shapes are outlined
+    const minMass = Math.round(n * 0.004);
+    const seen = new Uint8Array(n), stack = new Int32Array(n), pix = new Int32Array(n);
+    for (let s0 = 0; s0 < n; s0++) {
+      if (seen[s0]) continue;
+      const v0 = mass[s0];
+      let sp = 0, cnt = 0;
+      stack[sp++] = s0; seen[s0] = 1;
+      while (sp) {
+        const i = stack[--sp]; pix[cnt++] = i;
+        const x = i % W;
+        if (x > 0 && !seen[i - 1] && mass[i - 1] === v0) { seen[i - 1] = 1; stack[sp++] = i - 1; }
+        if (x < W - 1 && !seen[i + 1] && mass[i + 1] === v0) { seen[i + 1] = 1; stack[sp++] = i + 1; }
+        if (i >= W && !seen[i - W] && mass[i - W] === v0) { seen[i - W] = 1; stack[sp++] = i - W; }
+        if (i < n - W && !seen[i + W] && mass[i + W] === v0) { seen[i + W] = 1; stack[sp++] = i + W; }
+      }
+      if (cnt < minMass) for (let j = 0; j < cnt; j++) mass[pix[j]] = 1 - v0;
+    }
+    const edge = new Uint8Array(n);
+    for (let y = 0; y < H - 1; y++) {
+      for (let x = 0; x < W - 1; x++) {
+        const i = y * W + x;
+        if (mass[i] !== mass[i + 1] || mass[i] !== mass[i + W]) edge[i] = 1;
+      }
+    }
+    const thick = dilate(edge, W, H, Math.max(1, Math.round(W / 800)));
+    for (let i = 0; i < n; i++) if (thick[i]) line[i] = 1;
+  }
+
   // join small gaps, then drop dust
   line = erode(dilate(line, W, H, 1), W, H, 1);
   const seen = new Uint8Array(n), stack = new Int32Array(n), pix = new Int32Array(n);

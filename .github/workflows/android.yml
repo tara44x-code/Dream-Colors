@@ -65,6 +65,23 @@ jobs:
           mkdir -p $RES/drawable $RES/values
           cp ../../../android-res/drawable/* $RES/drawable/
           cp ../../../android-res/values/* $RES/values/
+          # always sign with the same key, so a new version installs over the old one
+          cat >> build.gradle <<'GRADLE'
+
+          android {
+              signingConfigs {
+                  debug {
+                      storeFile file(System.getenv('GITHUB_WORKSPACE') + '/android-res/debug.keystore')
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
+              }
+              buildTypes {
+                  debug { signingConfig signingConfigs.debug }
+              }
+          }
+          GRADLE
           sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" build.gradle
           sed -i "s/versionName \"[^\"]*\"/versionName \"1.${{ github.run_number }}\"/" build.gradle
           grep -E "versionCode|versionName" build.gradle
@@ -82,6 +99,9 @@ jobs:
           ./gradlew assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk ../../DreamColors.apk
           ls -la ../../DreamColors.apk
+          # show which key signed it (must be the same every time)
+          $ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/apksigner verify --print-certs ../../DreamColors.apk | grep -i "SHA-256" || true
+          keytool -list -v -keystore ../../android-res/debug.keystore -storepass android | grep -i "SHA256" || true
 
       - name: Web files for live updates
         working-directory: build/www
