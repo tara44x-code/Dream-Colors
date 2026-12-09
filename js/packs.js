@@ -61,20 +61,85 @@ export async function loadAllPacks() {
   };
 
   let builtIn = [];
+  const indexUrl = new URL('packs/index.json', location.href);
   try {
-    const idx = await fetchJSON(new URL('packs/index.json', location.href).href);
-    builtIn = (idx.packs || []).map((p) => new URL(p, new URL('packs/index.json', location.href)).href);
+    const idx = await fetchJSON(indexUrl.href);
+    builtIn = idx.packs || [];
   } catch (e) { console.warn('packs index', e); }
 
   const results = await Promise.allSettled([
-    ...builtIn.map((u) => loadPack(u, 'builtin')),
+    ...builtIn.map((p) => (typeof p === 'string'
+      ? loadPack(new URL(p, indexUrl).href, 'builtin')
+      : loadGithubFolder(p))),
     ...getUserPackUrls().map((u) => loadPack(u, 'user'))
   ]);
-  for (const r of results) if (r.status === 'fulfilled') add(r.value);
+  for (const r of results) {
+    if (r.status === 'fulfilled') { if (r.value.items.length) add(r.value); }
+    else console.warn('pack failed', r.reason);
+  }
 
   const mine = await loadMinePack();
   if (mine.items.length) add(mine);
   return packs;
+}
+
+// ---------- a GitHub folder of images: just upload pictures, no JSON to edit ----------
+// index.json entry: { "github": "owner/repo", "path": "packs/uploads", "id": "uploads", "name": {…} }
+// Inside the folder: sub-folders "kids" and "adults" (or "اطفال" / "كبار").
+// lion.png = line art · lion-color.png (or lion-ملون.png) = optional colored version.
+const IMG_RE = /\.(png|jpe?g|webp|svg)$/i;
+const COLOR_RE = /[-_ ](color|colour|colored|ملون|ملونة)$/i;
+const ADULT_DIRS = /^(adults?|كبار|متقدم)$/i;
+
+async function listGithub(repo, path, branch) {
+  const url = `https://api.github.com/repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(branch)}`;
+  const r = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } });
+  if (!r.ok) throw new Error('GitHub ' + r.status);
+  const list = await r.json();
+  return Array.isArray(list) ? list : [];
+}
+
+function itemsFromFiles(files, level, folder) {
+  const byBase = new Map();
+  for (const f of files) {
+    if (f.type !== 'file' || !IMG_RE.test(f.name)) continue;
+    const base = f.name.replace(IMG_RE, '');
+    const isColor = COLOR_RE.test(base);
+    const key = isColor ? base.replace(COLOR_RE, '') : base;
+    const e = byBase.get(key) || {};
+    if (isColor) e.color = f.download_url; else e.line = f.download_url;
+    byBase.set(key, e);
+  }
+  const items = [];
+  for (const [base, e] of byBase) {
+    if (!e.line) continue;
+    const name = base.replace(/[-_]+/g, ' ').trim();
+    items.push({
+      id: folder + '-' + base, name, category: 'new', level,
+      art: null, line: e.line, color: e.color || null, thumb: e.color || e.line
+    });
+  }
+  return items;
+}
+
+export async function loadGithubFolder(spec) {
+  const branch = spec.branch || 'main';
+  const root = await listGithub(spec.github, spec.path, branch);
+  const items = itemsFromFiles(root, 'kids', 'root');
+  const dirs = root.filter((f) => f.type === 'dir');
+  const sub = await Promise.allSettled(dirs.map((d) => listGithub(spec.github, d.path, branch)));
+  sub.forEach((r, i) => {
+    if (r.status !== 'fulfilled') return;
+    const level = ADULT_DIRS.test(dirs[i].name) ? 'adults' : 'kids';
+    items.push(...itemsFromFiles(r.value, level, dirs[i].name));
+  });
+  return {
+    id: String(spec.id || spec.path).replace(/[^\w-]+/g, '_'),
+    name: spec.name || spec.path,
+    url: 'github:' + spec.github + '/' + spec.path,
+    source: 'builtin',
+    items
+  };
 }
 
 export async function loadMinePack() {

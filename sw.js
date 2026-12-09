@@ -1,6 +1,6 @@
 // Dream Colors — service worker (works offline after the first visit)
 // Change VERSION whenever you publish a new version of the app files.
-const VERSION = 'dc-v1';
+const VERSION = 'dc-v2';
 const SHELL = [
   './',
   'index.html',
@@ -36,7 +36,7 @@ self.addEventListener('fetch', (e) => {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
   // Pack lists and app code: network first so new drawings and updates show up, cache when offline
-  const networkFirst = url.pathname.endsWith('.json') || url.pathname.endsWith('.js') ||
+  const networkFirst = url.hostname === 'api.github.com' || url.pathname.endsWith('.json') || url.pathname.endsWith('.js') ||
     url.pathname.endsWith('.css') || url.pathname.endsWith('.html') || url.pathname.endsWith('/');
 
   if (networkFirst) {
@@ -45,9 +45,12 @@ self.addEventListener('fetch', (e) => {
         if (res && (res.ok || res.type === 'opaque')) {
           const copy = res.clone();
           caches.open(VERSION).then((c) => c.put(req, copy));
+          return res;
         }
-        return res;
-      }).catch(() => caches.match(req, { ignoreSearch: true }).then((r) => r || caches.match('index.html')))
+        // e.g. GitHub API rate limit: fall back to the last good copy
+        return caches.match(req).then((r) => r || res);
+      }).catch(() => caches.match(req, { ignoreSearch: url.hostname !== 'api.github.com' })
+        .then((r) => r || (req.mode === 'navigate' ? caches.match('index.html') : Response.error())))
     );
     return;
   }

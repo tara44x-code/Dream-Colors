@@ -1,5 +1,11 @@
 {
   "packs": [
+    {
+      "github": "tara44x-code/Dream-Colors",
+      "path": "packs/uploads",
+      "id": "uploads",
+      "name": { "ar": "رسومات جديدة", "en": "New drawings" }
+    },
     "basic/pack.json",
     "mandala/pack.json"
   ]

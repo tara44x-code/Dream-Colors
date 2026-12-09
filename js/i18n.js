@@ -58,7 +58,7 @@ const DICT = {
     eyedropper: 'قطّارة',
     categories: {
       animals: 'حيوانات', nature: 'طبيعة', vehicles: 'مركبات', food: 'أكلات',
-      space: 'فضاء', mandala: 'ماندالا', patterns: 'زخارف', mine: 'رسوماتي', other: 'متنوعة'
+      space: 'فضاء', mandala: 'ماندالا', patterns: 'زخارف', mine: 'رسوماتي', new: 'جديد', other: 'متنوعة'
     },
     levels: { kids: 'سهل', adults: 'متقدم' },
     tools: {
@@ -125,7 +125,7 @@ const DICT = {
     eyedropper: 'Eyedropper',
     categories: {
       animals: 'Animals', nature: 'Nature', vehicles: 'Vehicles', food: 'Food',
-      space: 'Space', mandala: 'Mandala', patterns: 'Patterns', mine: 'Mine', other: 'Other'
+      space: 'Space', mandala: 'Mandala', patterns: 'Patterns', mine: 'Mine', new: 'New', other: 'Other'
     },
     levels: { kids: 'Easy', adults: 'Advanced' },
     tools: {
