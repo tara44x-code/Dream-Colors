@@ -778,7 +778,7 @@ async function viewColor(packId, itemId) {
       if (S.lineCache.has(cacheKey)) {
         const c = S.lineCache.get(cacheKey);
         color = color || c.color; line = c.line;
-      } else if (isColorful(line)) {
+      } else if (!color && isColorful(line)) {
         // a colored picture: draw the coloring page from it, keep the picture as the reference
         $('loadMsg').textContent = t('converting');
         await nextFrame();

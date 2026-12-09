@@ -4,7 +4,8 @@
 
 import { BRUSHES, hexToRgb, lighten, shade, grainPattern, fillPattern } from './brushes.js';
 
-const MAX_SIDE = 1400;
+const MIN_SIDE = 1400;
+const MAX_SIDE = 1800;
 const HISTORY_BYTES = 90 * 1024 * 1024;
 const HISTORY_STEPS = 60;
 
@@ -73,7 +74,9 @@ export class ColoringEngine {
   // ---------- setup ----------
   setLineArt(img) {
     const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
-    const k = MAX_SIDE / Math.max(iw, ih);
+    // small pictures are enlarged to 1400 px, big ones keep their detail up to 1800 px
+    const long = Math.max(iw, ih);
+    const k = Math.min(MAX_SIDE, Math.max(MIN_SIDE, long)) / long;
     const W = Math.max(64, Math.round(iw * k)), H = Math.max(64, Math.round(ih * k));
     this.W = W; this.H = H;
 

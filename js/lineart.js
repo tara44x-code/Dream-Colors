@@ -1,13 +1,13 @@
 // Dream Colors — turn any colored picture into a clean coloring page.
 //
-// 1. scale to full working size (1400 px) with high-quality smoothing
+// 1. scale to full working size (1400–1800 px) with high-quality smoothing
 // 2. soften noise, then group the colors into a small palette (k-means)
 // 3. keep thin dark outlines that the picture already has
 // 4. merge specks into their neighbours
 // 5. draw a line wherever two color areas meet — areas are always closed, so "fill" works
 // 6. anti-alias the result
 
-const MAX_SIDE = 1400;
+const MAX_SIDE = 1800;
 
 function mk(w, h) {
   const c = document.createElement('canvas');
@@ -18,22 +18,20 @@ function mk(w, h) {
 // Is the picture colored, or already a black & white page?
 export function isColorful(img) {
   const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
-  const k = 160 / Math.max(iw, ih);
+  const k = Math.min(1, 400 / Math.max(iw, ih));
   const w = Math.max(1, Math.round(iw * k)), h = Math.max(1, Math.round(ih * k));
   const c = mk(w, h);
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
   ctx.drawImage(img, 0, 0, w, h);
   const d = ctx.getImageData(0, 0, w, h).data;
-  let colored = 0, gray = 0;
+  let colored = 0;
   for (let i = 0; i < d.length; i += 4) {
     const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
-    if (mx > 50 && (mx - mn) / mx > 0.22) colored++;
-    else if (mx < 235 && mx > 40) gray++;
+    // clearly colored pixels only: JPEG noise and gray shading do not count
+    if (mx > 60 && mx - mn > 45 && (mx - mn) / mx > 0.25) colored++;
   }
-  const n = w * h;
-  // colored areas, or lots of mid-gray shading (a photo) → needs converting
-  return colored / n > 0.04 || gray / n > 0.35;
+  return colored / (w * h) > 0.05;
 }
 
 // integral-image helpers for fast square erosion / dilation of a 0/1 mask
@@ -121,7 +119,8 @@ function kmeans(data, n, K, iters) {
 export function toLineArt(img, opts = {}) {
   const K = opts.colors || 14;
   const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
-  const k = MAX_SIDE / Math.max(iw, ih);
+  const long = Math.max(iw, ih);
+  const k = Math.min(MAX_SIDE, Math.max(1400, long)) / long;
   const W = Math.round(iw * k), H = Math.round(ih * k), n = W * H;
 
   const base = mk(W, H);
