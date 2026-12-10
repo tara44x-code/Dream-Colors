@@ -72,11 +72,12 @@ export class ColoringEngine {
   }
 
   // ---------- setup ----------
-  setLineArt(img) {
+  // maxSide: ready-made coloring pages keep up to 2600 px so fine lines stay sharp
+  setLineArt(img, maxSide = MAX_SIDE) {
     const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
     // small pictures are enlarged to 1400 px, big ones keep their detail up to 1800 px
     const long = Math.max(iw, ih);
-    const k = Math.min(MAX_SIDE, Math.max(MIN_SIDE, long)) / long;
+    const k = Math.min(maxSide, Math.max(MIN_SIDE, long)) / long;
     const W = Math.max(64, Math.round(iw * k)), H = Math.max(64, Math.round(ih * k));
     this.W = W; this.H = H;
 

@@ -905,7 +905,8 @@ async function viewColor(packId, itemId) {
     }
     if (!alive) return;
     $('loadMsg')?.remove();
-    engine.setLineArt(line);
+    // a picture that is already a coloring page keeps its full sharpness (up to 2600 px)
+    engine.setLineArt(line, st.conv ? 1800 : 2600);
     const saved = S.works.get(key);
     if (saved && saved.paint) {
       const url = URL.createObjectURL(saved.paint);
