@@ -423,3 +423,26 @@ button.card { border: 0; font: inherit; color: inherit; text-align: start; curso
 :root[data-theme=dark] .layers-row button { background: #1C1738; border-color: var(--line); color: var(--ink); }
 :root[data-theme=dark] .layers-row button.on { background: #2A2160; border-color: var(--primary); color: #fff; box-shadow: 0 0 12px rgba(139,108,255,.35); }
 :root[data-theme=dark] .cp-hex { background: #1C1738; color: var(--ink); border-color: var(--line); }
+
+/* ------------------------------------------------ v6: text style, share, help, welcome */
+.txt-style { align-items: center; }
+.txt-style .slider.mini { flex: 0 0 auto; min-height: 42px; font-size: 13px; gap: 6px; }
+.txt-style .slider.mini input { width: 110px; flex: none; }
+.opt.dot-only { padding: 0 8px; }
+.share-btn { width: 100%; }
+.help summary { cursor: pointer; font-weight: 700; min-height: 44px; display: flex; align-items: center; }
+.help-list { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 6px; color: var(--ink-2); }
+.link-row { color: var(--primary); font-weight: 700; min-height: 44px; display: inline-flex; align-items: center; }
+.welcome { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+.welcome h2 { margin: 0; font-size: 24px; }
+.welcome .help-list { text-align: start; }
+.welcome .btn { width: 100%; }
+/* word options only while writing or editing a word */
+.stk-panel:not(.text-mode) #fontRow, .stk-panel:not(.text-mode) #txtStyle { display: none; }
+/* phones: the drawing keeps at least half the screen, the tools scroll */
+@media (max-width: 899px), (orientation: portrait) {
+  .color-view .panel { max-height: 44vh; overflow-y: auto; overscroll-behavior: contain; }
+}
+@media (min-width: 900px) and (orientation: landscape), (min-width: 1100px) {
+  .color-view .panel { max-height: none; }
+}

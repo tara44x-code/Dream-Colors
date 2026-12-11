@@ -13,6 +13,7 @@ import { confetti, cheer } from './effects.js';
 import { STICKERS, stickerUrl, stickerImage } from './stickers.js';
 import { mountPicker } from './colorpicker.js';
 import { pdfFromCanvas } from './pdf.js';
+import { installBundle, applyPending } from './updater.js';
 
 const REPO_URL = 'https://github.com/tara44x-code/Dream-Colors';
 const APK_URL = REPO_URL + '/releases/latest/download/DreamColors.apk';
@@ -96,6 +97,7 @@ const ICON = {
   print: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 14h12v7H6z"/></svg>',
   eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   layers: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg>',
+  share: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>',
   pen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
   swap: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4L3 8l4 4"/><path d="M3 8h14"/><path d="M17 20l4-4-4-4"/><path d="M21 16H7"/></svg>',
   key: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M18 5l2 2"/></svg>',
@@ -136,6 +138,13 @@ async function deliver(blob, name) {
   try {
     if (await shareNative(blob, name)) return;
   } catch (e) { console.warn('share failed', e); }
+  // phones: open the share sheet (save to gallery, WhatsApp…)
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare) {
+    try {
+      const file = new File([blob], name, { type: blob.type });
+      if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: t('appName') }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+  }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name;
@@ -144,6 +153,31 @@ async function deliver(blob, name) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   toast(t('saved'));
+}
+
+const SITE_URL = 'https://tara44x-code.github.io/Dream-Colors/';
+
+async function shareApp() {
+  const text = `${t('shareText')}\n\n${t('shareWeb')}: ${SITE_URL}\n${t('shareApk')}: ${APK_URL}`;
+  try {
+    if (isNative() && window.Capacitor.Plugins.Share) { await window.Capacitor.Plugins.Share.share({ title: t('appName'), text }); return; }
+    if (navigator.share) { await navigator.share({ title: t('appName'), text }); return; }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text); toast(t('copied')); }
+  catch (e) { prompt(t('shareApp'), text); }
+}
+
+function welcome() {
+  if (ls('dc.welcomed', '') === '1' || navigator.webdriver) return;   // automated test browsers skip it
+  lsSet('dc.welcomed', '1');
+  const m = modal(`
+    <div class="welcome">
+      <span class="brand-logo big">${ICON.logo}</span>
+      <h2>${t('welcomeTitle')}</h2>
+      <ul class="help-list">${t('helpItems').slice(0, 4).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+      <button class="btn" type="button" id="wGo">${t('welcomeGo')}</button>
+    </div>`, 'small');
+  m.el.querySelector('#wGo').onclick = m.close;
 }
 
 function developerCard() {
@@ -263,8 +297,9 @@ async function createBlankPage() {
 
 // ---------------------------------------------------------------- updates (Android app)
 // Live update: the app downloads the newest app files from GitHub by itself (no reinstall).
-function updater() {
-  return isNative() && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorUpdater;
+function canLiveUpdate() {
+  const P = isNative() && window.Capacitor.Plugins;
+  return !!(P && P.Filesystem && P.WebView && 'DecompressionStream' in window);
 }
 
 // The newest app files are published on the "live" branch: GitHub serves them there directly
@@ -284,22 +319,16 @@ async function latestBuild() {
 }
 
 async function liveUpdate() {
-  const U = updater();
-  if (!U || !S.build) return false;
+  if (!canLiveUpdate() || !S.build) { if (isNative()) setUpdState('live update not available on this phone'); return false; }
   try {
     const { build, zip } = await latestBuild();
     if (!(build > Number(S.build))) { setUpdState('up to date (1.' + build + ')'); return false; }
     if (!zip) { setUpdState('no web.zip for 1.' + build); return false; }
     toast(t('updating'), 4000);
-    setUpdState('downloading 1.' + build);
-    const bundle = await U.download({ url: zip, version: '1.' + build });
-    setUpdState('downloaded 1.' + build + ' (' + bundle.id + ')');
-    if (location.hash.startsWith('#/color')) {
-      await U.next({ id: bundle.id });   // used the next time the app opens: no interruption
-      toast(t('updateNext'), 4000);
-    } else {
-      await U.set({ id: bundle.id });    // reloads into the new version now
-    }
+    const coloring = location.hash.startsWith('#/color');
+    const res = await installBundle({ zipUrl: zip, build, applyNow: !coloring, log: (m) => setUpdState(m) });
+    setUpdState(res + ' 1.' + build);
+    if (res === 'pending') toast(t('updateNext'), 4000);
     return true;
   } catch (e) {
     console.warn('live update failed', e);
@@ -442,6 +471,7 @@ function viewLibrary() {
   });
   app.querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => { S.cat = b.dataset.cat; viewLibrary(); });
   document.getElementById('blankBtn').onclick = createBlankPage;
+  welcome();
   const imp = app.querySelector('a[href="#/settings?import"]');
   if (imp && isLocked()) imp.addEventListener('click', async (e) => {
     e.preventDefault();
@@ -585,6 +615,15 @@ async function viewColor(packId, itemId) {
         <div class="options fonts" id="fontRow" role="group" aria-label="${t('font')}">
           ${FONTS.map((f) => `<button type="button" class="opt font-opt" data-font="${f.id}" style="font-family:'${f.id}',sans-serif" aria-pressed="false">${f.label}</button>`).join('')}
         </div>
+        <div class="options txt-style" id="txtStyle" role="group" aria-label="${t('textStyle')}">
+          <button type="button" class="opt" data-ts="outline" aria-label="${t('ts.outline')}"><span class="g2-dot" id="tsOutlineDot"></span><span>${t('ts.outline')}</span></button>
+          <label class="slider mini"><span>${t('ts.width')}</span><input type="range" id="tsOutlineW" min="0" max="30" value="8"></label>
+          <button type="button" class="opt" data-ts="shadow" aria-pressed="false">${t('ts.shadow')}</button>
+          <button type="button" class="opt" data-ts="glow" aria-pressed="false">${t('ts.glow')}</button>
+          <button type="button" class="opt" data-ts="grad" aria-pressed="false">${t('ts.grad')}</button>
+          <button type="button" class="opt" data-ts="bg" aria-pressed="false">${t('ts.bg')}</button>
+          <button type="button" class="opt dot-only" data-ts="bgColor" aria-label="${t('ts.bgColor')}"><span class="g2-dot" id="tsBgDot"></span></button>
+        </div>
         <form class="stk-text" id="stkTextForm">
           <input type="text" id="stkText" maxlength="14" placeholder="${t('stkTextPh')}" aria-label="${t('stkTextPh')}" enterkeyhint="done">
           <button type="submit" class="mini-btn">${t('use')}</button>
@@ -667,6 +706,7 @@ async function viewColor(packId, itemId) {
     st.sticker = id;
     app.querySelectorAll('.stk').forEach((b) => { const on = b.dataset.stk === id; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
     $('stkText').classList.remove('on');
+    $('stickers').classList.remove('text-mode');
     const img = await stickerImage(id);
     engine.registerStickerImage(id, img);
     engine.sticker = { kind: 'img', ref: id, img };
@@ -677,9 +717,10 @@ async function viewColor(packId, itemId) {
     text = String(text || '').trim();
     if (!text) return;
     st.sticker = 'text';
-    engine.sticker = { kind: 'text', text, font: st.font || null };
+    engine.sticker = { kind: 'text', text, font: st.font || null, style: tsPayload() };
     app.querySelectorAll('.stk').forEach((b) => { b.classList.remove('on'); b.setAttribute('aria-pressed', 'false'); });
     $('stkText').classList.add('on');
+    $('stickers').classList.add('text-mode');
     toast(t('stkTapToPlace'));
   }
 
@@ -752,21 +793,21 @@ async function viewColor(packId, itemId) {
       ${myColors().length ? `<span class="sw-sep" aria-hidden="true"></span>${myColors().map(sw).join('')}` : ''}
       <button type="button" class="sw custom" id="customColor" title="${t('customColor')}" aria-label="${t('customColor')}" style="--c:${st.color}"><span aria-hidden="true">+</span></button>`;
     $('swatches').querySelectorAll('[data-c]').forEach((b) => b.onclick = () => setColor(b.dataset.c, false));
-    $('customColor').onclick = openPicker;
+    $('customColor').onclick = () => openPicker();
   }
 
   // ---- professional color picker with "my colors"
   function myColors() { try { return JSON.parse(ls('dc.myPal', '[]')) || []; } catch (e) { return []; } }
-  function openPicker() {
+  function openPicker(initial = st.color, onUse = (c) => setColor(c, true), title = t('customColor')) {
     const m = modal(`
-      <div class="modal-head"><h2>${t('customColor')}</h2><button type="button" class="icon-btn small" id="cpClose" aria-label="${t('cancel')}">${ICON.close}</button></div>
+      <div class="modal-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn small" id="cpClose" aria-label="${t('cancel')}">${ICON.close}</button></div>
       <div id="cpRoot"></div>
       <div class="cp-mine" id="cpMine"></div>
       <div class="row-btns">
         <button class="btn" type="button" id="cpUse">${t('use')}</button>
         <button class="btn ghost" type="button" id="cpSave">${ICON.heart}${t('saveColor')}</button>
       </div>`, 'small');
-    const picker = mountPicker(m.el.querySelector('#cpRoot'), st.color);
+    const picker = mountPicker(m.el.querySelector('#cpRoot'), initial);
     const drawMine = () => {
       const list = myColors();
       m.el.querySelector('#cpMine').innerHTML = list.length
@@ -777,11 +818,11 @@ async function viewColor(packId, itemId) {
     };
     drawMine();
     m.el.querySelector('#cpClose').onclick = m.close;
-    m.el.querySelector('#cpUse').onclick = () => { setColor(picker.get(), true); m.close(); };
+    m.el.querySelector('#cpUse').onclick = () => { onUse(picker.get()); m.close(); };
     m.el.querySelector('#cpSave').onclick = () => {
       const c = picker.get().toLowerCase();
       lsSet('dc.myPal', JSON.stringify([c, ...myColors().filter((x) => x !== c)].slice(0, 16)));
-      drawMine(); setColor(c, false); toast(t('colorSaved'));
+      drawMine(); renderSwatches(); toast(t('colorSaved'));
     };
   }
 
@@ -877,6 +918,7 @@ async function viewColor(packId, itemId) {
     el.addEventListener('change', () => { if (stkBefore) { engine._pushStk(stkBefore); stkBefore = null; } });
   }
   $('stkTextForm').onsubmit = (e) => { e.preventDefault(); useTextSticker($('stkText').value); $('stkText').blur(); };
+  $('stkText').addEventListener('focus', () => $('stickers').classList.add('text-mode'));
   $('stkText').addEventListener('input', () => { if ($('stkText').value.trim()) useTextSticker($('stkText').value); });
   app.querySelectorAll('[data-stkact]').forEach((b) => b.onclick = () => {
     const a = b.dataset.stkact;
@@ -886,7 +928,16 @@ async function viewColor(packId, itemId) {
     else if (a === 'del') engine.deleteSelected();
     else engine.select(null);
   });
-  engine.onSelect = (sel) => showStickerEdit(sel);
+  engine.onSelect = (sel) => {
+    showStickerEdit(sel);
+    $('stickers').classList.toggle('text-mode', !!(sel ? sel.kind === 'text' : engine.sticker && engine.sticker.kind === 'text'));
+    if (sel && sel.kind === 'text') {
+      Object.assign(st.ts, { outline: sel.outline || '#ffffff', outlineW: sel.outlineW == null ? 8 : sel.outlineW, shadow: !!sel.shadow, glow: !!sel.glow, grad: !!sel.grad, bg: sel.bg || null });
+      if (sel.bg) st.ts.bgColor = sel.bg;
+      syncTs();
+      if (sel.font) markFont(sel.font);
+    }
+  };
   $('lines').onchange = () => { engine.stayInLines = $('lines').checked; };
   $('undoBtn').onclick = () => engine.undo();
   $('redoBtn').onclick = () => engine.redo();
@@ -942,6 +993,36 @@ async function viewColor(packId, itemId) {
   };
   // ---- gradient options
   app.querySelectorAll('[data-g2]').forEach((b) => b.onclick = () => setG2(b.dataset.g2));
+  // ---- text style for word stickers (outline color/width, shadow, glow, gradient, background)
+  st.ts = { outline: '#ffffff', outlineW: 8, shadow: false, glow: false, grad: false, bg: null, bgColor: '#FFE66D' };
+  function tsPayload() { const { bgColor, ...rest } = st.ts; return rest; }
+  function syncTs() {
+    $('tsOutlineDot').style.background = st.ts.outline;
+    $('tsBgDot').style.background = st.ts.bgColor;
+    $('tsOutlineW').value = st.ts.outlineW;
+    for (const k of ['shadow', 'glow', 'grad']) { const b = app.querySelector(`[data-ts="${k}"]`); b.classList.toggle('on', !!st.ts[k]); b.setAttribute('aria-pressed', !!st.ts[k]); }
+    const bb = app.querySelector('[data-ts="bg"]'); bb.classList.toggle('on', !!st.ts.bg); bb.setAttribute('aria-pressed', !!st.ts.bg);
+  }
+  function applyTs(ch, record = true) {
+    Object.assign(st.ts, ch);
+    if (engine.sticker && engine.sticker.kind === 'text') engine.sticker.style = tsPayload();
+    const sel = engine.stickers.find((x) => x.id === engine.selected);
+    if (sel && sel.kind === 'text') engine.editSelected(ch.bgColor !== undefined ? { bg: st.ts.bg } : ch, record);
+    syncTs();
+  }
+  app.querySelectorAll('[data-ts]').forEach((b) => b.onclick = () => {
+    const k = b.dataset.ts;
+    if (k === 'outline') openPicker(st.ts.outline, (c) => applyTs({ outline: c, outlineW: st.ts.outlineW || 8 }), t('ts.outline'));
+    else if (k === 'bgColor') openPicker(st.ts.bgColor, (c) => { st.ts.bgColor = c; applyTs({ bg: c }); }, t('ts.bgColor'));
+    else if (k === 'bg') applyTs({ bg: st.ts.bg ? null : st.ts.bgColor });
+    else applyTs({ [k]: !st.ts[k] });
+  });
+  let tsBefore = null;
+  $('tsOutlineW').addEventListener('pointerdown', () => { if (engine.selected) tsBefore = engine._stkSnap(); });
+  $('tsOutlineW').oninput = () => applyTs({ outlineW: Number($('tsOutlineW').value) }, false);
+  $('tsOutlineW').onchange = () => { if (tsBefore) { engine._pushStk(tsBefore); tsBefore = null; } };
+  syncTs();
+
   // ---- fonts for word stickers
   function markFont(f) { app.querySelectorAll('[data-font]').forEach((b) => { const on = b.dataset.font === f; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }); }
   app.querySelectorAll('[data-font]').forEach((b) => b.onclick = async () => {
@@ -1353,6 +1434,15 @@ async function viewSettings() {
         </form>
       </section>
 
+      <section class="box">
+        <button class="btn share-btn" type="button" id="shareBtn">${ICON.share}${t('shareApp')}</button>
+        <details class="help">
+          <summary>${t('help')}</summary>
+          <ul class="help-list">${t('helpItems').map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+        </details>
+        <a class="link-row" href="${REPO_URL}/issues" target="_blank" rel="noopener" id="fbLink">${t('feedback')}</a>
+      </section>
+
       <section class="box about">
         <span class="brand-logo big">${ICON.logo}</span>
         <div class="grow">
@@ -1418,6 +1508,8 @@ async function viewSettings() {
     await reloadPacks();
     go(`#/color/mine/${id}`);
   };
+  document.getElementById('shareBtn').onclick = shareApp;
+  document.getElementById('fbLink').onclick = (e) => { e.preventDefault(); openExternal(REPO_URL + '/issues'); };
   const cu = document.getElementById('checkUpd');
   if (cu) cu.onclick = async () => {
     await checkUpdate();
@@ -1438,7 +1530,6 @@ window.addEventListener('hashchange', route);
 
 async function boot() {
   // tell the updater this version started fine (otherwise it rolls back after 10 s)
-  try { const U = updater(); if (U) U.notifyAppReady(); } catch (e) { /* ignore */ }
   applyDir();
   applyTheme();
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
@@ -1459,6 +1550,10 @@ async function boot() {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw', e));
   }
   checkUpdate().then(async () => {
+    // an update downloaded last time (while coloring) is switched on now, before anything else
+    if (isNative() && S.build && !location.hash.startsWith('#/color')) {
+      try { if (await applyPending(S.build)) return; } catch (e) { setUpdState('apply failed: ' + e.message); }
+    }
     if (!S.update) return;
     if (await liveUpdate()) { S.update = null; return; }
     if (!location.hash.startsWith('#/color')) route();

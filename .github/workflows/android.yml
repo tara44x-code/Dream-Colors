@@ -44,13 +44,12 @@ jobs:
         working-directory: build
         run: |
           npm init -y > /dev/null
-          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capgo/capacitor-updater@7
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7
           cat > capacitor.config.json <<'JSON'
           {
             "appId": "com.tara44x.dreamcolors",
             "appName": "ألوان الحلم",
-            "webDir": "www",
-            "plugins": { "CapacitorUpdater": { "autoUpdate": false } }
+            "webDir": "www"
           }
           JSON
           npx cap add android

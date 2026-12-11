@@ -930,7 +930,8 @@ export class ColoringEngine {
       last = {
         id: 's' + Math.random().toString(36).slice(2, 9),
         kind: src.kind, ref: src.ref || null, text: src.text || null,
-        x: q.x, y: q.y, size, rot, flip: mirrored, alpha: this.opacity, color: this.color, font: src.font || null
+        x: q.x, y: q.y, size, rot, flip: mirrored, alpha: this.opacity, color: this.color, font: src.font || null,
+        ...(src.kind === 'text' && src.style ? src.style : {})
       };
       if (src.img) this._stkImg.set(src.ref, src.img);
       this.stickers.push(last);
@@ -997,18 +998,50 @@ export class ColoringEngine {
     ctx.save();
     ctx.translate(st.x, st.y);
     ctx.rotate(st.rot);
-    if (st.flip) ctx.scale(-1, 1);
+    if (st.flip && st.kind !== 'text') ctx.scale(-1, 1);
     ctx.globalAlpha = st.alpha ?? 1;
     if (st.kind === 'text') {
+      // text styles: background label, outline (color + thickness), shadow, glow, gradient
       ctx.font = this._stkFont(st);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineJoin = 'round';
-      ctx.lineWidth = Math.max(3, st.size / 12);
-      ctx.strokeStyle = '#ffffff';
-      ctx.strokeText(st.text, 0, st.size * 0.04);
-      ctx.fillStyle = st.color || '#1E1442';
-      ctx.fillText(st.text, 0, st.size * 0.04);
+      const y0 = st.size * 0.04;
+      const fill = st.color || '#1E1442';
+      if (st.bg) {
+        const pad = st.size * 0.28, bh = st.size * 1.12, bw = w + pad * 2;
+        ctx.save();
+        if (st.shadow) { ctx.shadowColor = 'rgba(20,16,46,.35)'; ctx.shadowBlur = st.size * 0.12; ctx.shadowOffsetY = st.size * 0.05; }
+        ctx.fillStyle = st.bg;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(-bw / 2, -bh / 2, bw, bh, bh * 0.3); else ctx.rect(-bw / 2, -bh / 2, bw, bh);
+        ctx.fill();
+        ctx.restore();
+      }
+      const ow = st.outlineW == null ? 8 : st.outlineW;   // % of the letter size
+      if (ow > 0) {
+        ctx.save();
+        if (st.shadow && !st.bg) { ctx.shadowColor = 'rgba(20,16,46,.45)'; ctx.shadowBlur = st.size * 0.08; ctx.shadowOffsetX = st.size * 0.04; ctx.shadowOffsetY = st.size * 0.06; }
+        ctx.lineWidth = Math.max(1, st.size * ow / 100);
+        ctx.strokeStyle = st.outline || '#ffffff';
+        ctx.strokeText(st.text, 0, y0);
+        ctx.restore();
+      }
+      ctx.save();
+      if (st.grad) {
+        const g = ctx.createLinearGradient(0, -st.size / 2, 0, st.size / 2);
+        g.addColorStop(0, lighten(fill, 0.55));
+        g.addColorStop(1, fill);
+        ctx.fillStyle = g;
+      } else ctx.fillStyle = fill;
+      if (st.glow) {
+        ctx.shadowColor = fill; ctx.shadowBlur = st.size * 0.35;
+        ctx.fillText(st.text, 0, y0);
+      } else if (st.shadow && ow <= 0 && !st.bg) {
+        ctx.shadowColor = 'rgba(20,16,46,.45)'; ctx.shadowBlur = st.size * 0.08; ctx.shadowOffsetX = st.size * 0.04; ctx.shadowOffsetY = st.size * 0.06;
+      }
+      ctx.fillText(st.text, 0, y0);
+      ctx.restore();
     } else {
       const img = this._stkImg.get(st.ref);
       if (img) ctx.drawImage(img, -w / 2, -h / 2, w, h);
@@ -1033,7 +1066,7 @@ export class ColoringEngine {
         ctx.strokeStyle = '#5B3DF5';
         ctx.strokeRect(-w / 2 - 10, -h / 2 - 10, w + 20, h + 20);
         ctx.setLineDash([]);
-        const hr = Math.max(lw * 4, 11 / (this.s || 1));
+        const hr = Math.max(lw * 3, 8 / (this.s || 1));
         for (const [cx, cy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
           ctx.beginPath(); ctx.arc(cx * (w / 2 + 10), cy * (h / 2 + 10), hr, 0, Math.PI * 2);
           ctx.fillStyle = '#ffffff'; ctx.fill();
@@ -1060,6 +1093,7 @@ export class ColoringEngine {
     if (ch.alpha != null) st.alpha = ch.alpha;
     if (ch.color != null) st.color = ch.color;
     if (ch.font !== undefined) st.font = ch.font;
+    for (const k of ['outline', 'outlineW', 'shadow', 'glow', 'bg', 'grad']) if (ch[k] !== undefined) st[k] = ch[k];
     this.renderStickers();
     if (record) this._pushStk(before);
     return true;
