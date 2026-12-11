@@ -131,6 +131,20 @@ const DICT = {
     toFront: 'جيبه لقدام',
     done: 'تم',
     stkTapToPlace: 'المس الرسمة حتى تحط الملصق',
+    compare: 'قبل وبعد',
+    compareHint: 'اسحب الخط حتى تقارن الرسمة الأصلية بتلوينك',
+    printPdf: 'ملف PDF للطباعة (A4)',
+    font: 'الخط',
+    color2: 'اللون الثاني',
+    g2: { light: 'فاتح', dark: 'غامق', white: 'أبيض', prev: 'اللون السابق' },
+    gfillHint: 'اسحب إصبعك داخل المنطقة باتجاه التدرج',
+    layer: 'الطبقة',
+    layers: { 0: 'خلفية', 1: 'تلوين', 2: 'فوگ' },
+    layerHint: { 0: 'تلوّن تحت كل شي: الخلفية ما تخرب التلوين', 1: 'طبقة التلوين العادية', 2: 'فوگ التلوين: للظلال والتفاصيل' },
+    hideLayer: 'إخفاء/إظهار الطبقة',
+    saveColor: 'احفظه بألواني',
+    myColorsEmpty: 'ألوانك المحفوظة تطلع هنا',
+    colorSaved: 'انحفظ اللون ✓',
     categories: {
       animals: 'حيوانات', nature: 'طبيعة', vehicles: 'مركبات', food: 'أكلات',
       space: 'فضاء', mandala: 'ماندالا', patterns: 'زخارف', mine: 'رسوماتي', new: 'جديد', other: 'متنوعة'
@@ -139,7 +153,7 @@ const DICT = {
     tools: {
       fill: 'تعبئة', marker: 'ماجك', crayon: 'شمع', pencil: 'خشب', oil: 'زيتي',
       water: 'مائي', neon: 'نيون', fluo: 'فسفوري', glitter: 'بريق', spray: 'بخاخ',
-      eraser: 'ممحاة', picker: 'قطّارة', sticker: 'ملصقات'
+      eraser: 'ممحاة', picker: 'قطّارة', sticker: 'ملصقات', gfill: 'تدرج', shade: 'ظل', light: 'إضاءة', ink: 'حبر', airbrush: 'بخاخ ناعم', charcoal: 'فحم', pastel: 'باستيل', cloud: 'غيوم', stars: 'نجوم'
     }
   },
   en: {
@@ -273,6 +287,20 @@ const DICT = {
     toFront: 'Bring to front',
     done: 'Done',
     stkTapToPlace: 'Tap the drawing to place the sticker',
+    compare: 'Before & after',
+    compareHint: 'Drag the line to compare the page with your coloring',
+    printPdf: 'Print-ready PDF (A4)',
+    font: 'Font',
+    color2: 'Second color',
+    g2: { light: 'Light', dark: 'Dark', white: 'White', prev: 'Previous' },
+    gfillHint: 'Drag inside an area in the direction of the gradient',
+    layer: 'Layer',
+    layers: { 0: 'Back', 1: 'Color', 2: 'Top' },
+    layerHint: { 0: 'Paint under everything: the background never spoils your coloring', 1: 'The normal coloring layer', 2: 'Above the coloring: for shadows and details' },
+    hideLayer: 'Hide/show layer',
+    saveColor: 'Save to my colors',
+    myColorsEmpty: 'Your saved colors show here',
+    colorSaved: 'Color saved ✓',
     categories: {
       animals: 'Animals', nature: 'Nature', vehicles: 'Vehicles', food: 'Food',
       space: 'Space', mandala: 'Mandala', patterns: 'Patterns', mine: 'Mine', new: 'New', other: 'Other'
@@ -281,7 +309,7 @@ const DICT = {
     tools: {
       fill: 'Fill', marker: 'Marker', crayon: 'Crayon', pencil: 'Pencil', oil: 'Oil',
       water: 'Watercolor', neon: 'Neon', fluo: 'Fluorescent', glitter: 'Glitter', spray: 'Spray',
-      eraser: 'Eraser', picker: 'Picker', sticker: 'Stickers'
+      eraser: 'Eraser', picker: 'Picker', sticker: 'Stickers', gfill: 'Gradient', shade: 'Shade', light: 'Light', ink: 'Ink', airbrush: 'Airbrush', charcoal: 'Charcoal', pastel: 'Pastel', cloud: 'Clouds', stars: 'Stars'
     }
   }
 };

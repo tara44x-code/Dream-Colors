@@ -164,6 +164,67 @@ const stamps = {
       }
     }
   },
+  airbrush(ctx, x, y, w, color) {
+    const r = w / 2;
+    const [cr, cg, cb] = hexToRgb(color);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(${cr},${cg},${cb},0.09)`);
+    g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+    ctx.fillStyle = g;
+    dot(ctx, x, y, r);
+  },
+  charcoal(ctx, x, y, w, color, ang) {
+    const r = w / 2;
+    ctx.fillStyle = shade(color, -0.25);
+    const n = Math.max(8, Math.round(r * r * 0.6));
+    for (let i = 0; i < n; i++) {
+      const [ox, oy] = inCircle(r);
+      ctx.globalAlpha = 0.25 + Math.random() * 0.5;
+      const L = 1 + Math.random() * r * 0.35;
+      ctx.save(); ctx.translate(x + ox, y + oy); ctx.rotate(ang + (Math.random() - 0.5) * 0.6);
+      ctx.fillRect(-L / 2, -0.7, L, 1.4); ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  },
+  pastel(ctx, x, y, w, color) {
+    const r = w / 2;
+    ctx.fillStyle = lighten(color, 0.15);
+    ctx.globalAlpha = 0.5;
+    dot(ctx, x, y, r * 0.9);
+    ctx.globalAlpha = 1;
+    const n = Math.max(6, Math.round(r * r * 0.5));
+    for (let i = 0; i < n; i++) {
+      const [ox, oy] = inCircle(r);
+      ctx.globalAlpha = 0.3 + Math.random() * 0.4;
+      ctx.fillRect(x + ox, y + oy, 2, 2);
+    }
+    ctx.globalAlpha = 1;
+  },
+  cloud(ctx, x, y, w, color) {
+    const r = w / 2;
+    for (let i = 0; i < 3; i++) {
+      const [ox, oy] = inCircle(r * 0.6);
+      const rr = r * (0.35 + Math.random() * 0.35);
+      const g = ctx.createRadialGradient(x + ox - rr * 0.3, y + oy - rr * 0.3, 0, x + ox, y + oy, rr);
+      g.addColorStop(0, lighten(color, 0.85));
+      g.addColorStop(0.7, lighten(color, 0.4));
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      dot(ctx, x + ox, y + oy, rr);
+    }
+  },
+  stars(ctx, x, y, w, color) {
+    const r = w / 2;
+    const [ox, oy] = inCircle(r * 0.5);
+    const R0 = r * (0.35 + Math.random() * 0.45), rot = Math.random() * Math.PI;
+    ctx.fillStyle = Math.random() < 0.3 ? lighten(color, 0.5) : color;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const rr = i % 2 ? R0 * 0.45 : R0, a = rot + i * Math.PI / 5;
+      ctx.lineTo(x + ox + rr * Math.cos(a), y + oy + rr * Math.sin(a));
+    }
+    ctx.closePath(); ctx.fill();
+  },
   spray(ctx, x, y, w, color) {
     ctx.fillStyle = color;
     const r = w / 2;
@@ -189,12 +250,22 @@ export const BRUSHES = {
   spray: { kind: 'stamp', stamp: stamps.spray, spacing: 0.15, sizeMul: 1.6 },
   eraser: { kind: 'erase' },
   picker: { kind: 'picker' },
-  sticker: { kind: 'sticker' }
+  sticker: { kind: 'sticker' },
+  gfill: { kind: 'gfill' },
+  shade: { kind: 'line', fixed: '#2A1E4A', atop: true, opacity: 0.22, soft: true },
+  light: { kind: 'line', fixed: '#FFFFFF', atop: true, opacity: 0.35, soft: true },
+  ink: { kind: 'line', sizeMul: 0.25 },
+  airbrush: { kind: 'stamp', stamp: stamps.airbrush, spacing: 0.08, sizeMul: 2 },
+  charcoal: { kind: 'stamp', stamp: stamps.charcoal, spacing: 0.2, grain: true },
+  pastel: { kind: 'stamp', stamp: stamps.pastel, spacing: 0.15, grain: true, opacity: 0.9 },
+  cloud: { kind: 'stamp', stamp: stamps.cloud, spacing: 0.35, sizeMul: 1.8 },
+  stars: { kind: 'stamp', stamp: stamps.stars, spacing: 0.7, sizeMul: 1.4 }
 };
 
 export const TOOL_ORDER = {
-  kids: ['fill', 'marker', 'crayon', 'neon', 'glitter', 'water', 'sticker', 'eraser'],
-  adults: ['fill', 'marker', 'pencil', 'crayon', 'oil', 'water', 'neon', 'fluo', 'glitter', 'spray', 'sticker', 'eraser', 'picker']
+  kids: ['fill', 'marker', 'crayon', 'neon', 'glitter', 'stars', 'water', 'sticker', 'eraser'],
+  adults: ['fill', 'gfill', 'marker', 'pencil', 'ink', 'crayon', 'pastel', 'charcoal', 'oil', 'water', 'airbrush', 'neon', 'fluo',
+    'glitter', 'stars', 'cloud', 'spray', 'shade', 'light', 'sticker', 'eraser', 'picker']
 };
 
 export const PALETTES = {
@@ -233,5 +304,14 @@ export const TOOL_ICONS = {
   spray: I('<rect x="7" y="9" width="8" height="12" rx="2"/><path d="M9 9V6h4v3"/><path d="M17 5h.01M20 4h.01M20 8h.01M17 2h.01"/>'),
   eraser: I('<path d="M20 20H9l-5-5a2 2 0 0 1 0-3l8-8a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-8 8"/><path d="M7 11l6 6"/>'),
   sticker: I('<path d="M15 3H6a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h7l8-8V6a3 3 0 0 0-3-3z"/><path d="M13 21v-5a3 3 0 0 1 3-3h5"/><path d="M8 10h.01M12 10h.01M8.5 14a4 4 0 0 0 5 0"/>'),
+  gfill: I('<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M7 17L17 7"/><circle cx="7" cy="17" r="1.5"/><path d="M14 7h3v3"/>'),
+  shade: I('<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>'),
+  light: I('<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>'),
+  ink: I('<path d="M12 3l4 7-4 11-4-11z"/><path d="M12 10v4"/>'),
+  airbrush: I('<path d="M4 14h9l3-3h4"/><path d="M8 14v5h3v-5"/><path d="M20 7h.01M22 10h.01M20 13h.01"/>'),
+  charcoal: I('<rect x="4" y="9" width="16" height="6" rx="2" transform="rotate(-30 12 12)"/><path d="M5 20h6"/>'),
+  pastel: I('<path d="M7 21l10-10-4-4L3 17v4z"/><path d="M14 6l4 4 2-2-4-4z"/>'),
+  cloud: I('<path d="M7 18a4 4 0 0 1 0-8 5 5 0 0 1 9.6-1.5A4 4 0 1 1 17 18z"/>'),
+  stars: I('<path d="M8 3l1.5 4L14 8l-4.5 1.5L8 14l-1.5-4.5L2 8l4.5-1z"/><path d="M17 13l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z"/>'),
   picker: I('<path d="M19 5a2.8 2.8 0 0 0-4 0l-2 2-1-1-2 2 1 1-7 7v3h3l7-7 1 1 2-2-1-1 2-2a2.8 2.8 0 0 0 0-4z"/>')
 };

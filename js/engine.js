@@ -85,7 +85,10 @@ export class ColoringEngine {
     const W = Math.max(64, Math.round(iw * k)), H = Math.max(64, Math.round(ih * k));
     this.W = W; this.H = H;
 
-    this.paint = mk(W, H); this.paint.className = 'layer paint';
+    // three paint layers: 0 background · 1 coloring · 2 on top (all under the lines)
+    this.layers = [0, 1, 2].map((i) => { const c = mk(W, H); c.className = 'layer paint p' + i; return c; });
+    this.active = 1;
+    this.paint = this.layers[1];
     this.preview = mk(W, H); this.preview.className = 'layer preview';
     this.nums = mk(W, H); this.nums.className = 'layer nums';
     this.stk = mk(W, H); this.stk.className = 'layer stk-layer';
@@ -102,7 +105,7 @@ export class ColoringEngine {
     this.sheet.innerHTML = '';
     this.sheet.style.width = W + 'px';
     this.sheet.style.height = H + 'px';
-    this.sheet.append(this.paint, this.nums, this.preview, this.line, this.stk);
+    this.sheet.append(...this.layers, this.nums, this.preview, this.line, this.stk);
     this.stickers = []; this.selected = null;
     this._regionMap = null;
 
@@ -147,16 +150,37 @@ export class ColoringEngine {
     if (this.W) this._renderLine();
   }
 
-  async loadPaint(img) {
-    this.pctx.clearRect(0, 0, this.W, this.H);
-    this.pctx.drawImage(img, 0, 0, this.W, this.H);
+  async loadPaint(img, layer = 1) {
+    const ctx = this.layers[layer].getContext('2d');
+    ctx.clearRect(0, 0, this.W, this.H);
+    ctx.drawImage(img, 0, 0, this.W, this.H);
+  }
+
+  setLayer(i) {
+    this.active = i;
+    this.paint = this.layers[i];
+    this.pctx = this.paint.getContext('2d');
+  }
+
+  setLayerVisible(i, on) { this.layers[i].style.visibility = on ? '' : 'hidden'; }
+
+  layerBlank(i) {
+    const d = this.layers[i].getContext('2d').getImageData(0, 0, this.W, this.H).data;
+    for (let k = 3; k < d.length; k += 16) if (d[k]) return false;
+    return true;
   }
 
   isBlank() {
     if (this.stickers.length) return false;
-    const d = this.pctx.getImageData(0, 0, this.W, this.H).data;
-    for (let i = 3; i < d.length; i += 16) if (d[i]) return false;
-    return true;
+    return this.layers.every((_, i) => this.layerBlank(i));
+  }
+
+  // all paint layers flattened (for the picker, numbers, coverage, export)
+  paintComposite() {
+    const c = mk(this.W, this.H);
+    const x = c.getContext('2d');
+    for (const l of this.layers) if (l.style.visibility !== 'hidden') x.drawImage(l, 0, 0);
+    return c;
   }
 
   // ---------- view (zoom / pan) ----------
@@ -281,6 +305,14 @@ export class ColoringEngine {
       this.pendingTap = { id: e.pointerId, x: e.clientX, y: e.clientY, p };
       return;
     }
+    if (tool === 'gfill') {
+      const reg = this._region(Math.floor(p.x), Math.floor(p.y));
+      if (!reg) return;
+      this.gdrag = { id: e.pointerId, a: p, b: p, reg };
+      this._paintMasks([reg]);
+      this._gradPreview();
+      return;
+    }
     this._startStroke(e, p);
   }
 
@@ -320,6 +352,11 @@ export class ColoringEngine {
       }
       return;
     }
+    if (this.gdrag && this.gdrag.id === e.pointerId) {
+      this.gdrag.b = this._toCanvas(e);
+      this._gradPreview();
+      return;
+    }
     if (this.drag && this.drag.id === e.pointerId) {
       const p = this._toCanvas(e);
       const st = this.stickers.find((x) => x.id === this.drag.sid);
@@ -357,6 +394,13 @@ export class ColoringEngine {
       const b = this.resize.before;
       this.resize = null;
       this._pushStk(b);
+      return;
+    }
+    if (this.gdrag && this.gdrag.id === e.pointerId) {
+      const g = this.gdrag;
+      this.gdrag = null;
+      this.vctx.clearRect(0, 0, this.W, this.H);
+      if (e.type !== 'pointercancel') this._gradCommit(g);
       return;
     }
     if (this.gesture) {
@@ -483,7 +527,7 @@ export class ColoringEngine {
     this.vctx.clearRect(0, 0, this.W, this.H);
     const w = this._width(e);
     this.stroke = {
-      id: e.pointerId, brush, tool: this.tool, color: this.color,
+      id: e.pointerId, brush, tool: this.tool, color: brush.fixed || this.color,
       clip, pts: [{ x: p.x, y: p.y, w }], dist: 0,
       minX: p.x, minY: p.y, maxX: p.x, maxY: p.y, maxW: w,
       seed: (Math.random() * 1e9) | 0
@@ -506,6 +550,7 @@ export class ColoringEngine {
     this.preview.style.mixBlendMode = blend;
     this.preview.style.opacity = String((b.opacity ?? 1) * this.opacity);
     st.blend = blend === 'normal' ? 'source-over' : blend;
+    if (b.atop) st.blend = 'source-atop';   // shading and highlights only touch paint that is already there
     st.alpha = (b.opacity ?? 1) * this.opacity;
   }
 
@@ -594,7 +639,7 @@ export class ColoringEngine {
   }
 
   _bbox(st) {
-    const pad = st.maxW * (st.brush.glow ? 2.6 : 1) + 4;
+    const pad = st.maxW * (st.brush.glow ? 2.6 : st.brush.soft ? 1.8 : 1) + 4;
     const x = Math.max(0, Math.floor(st.minX - pad));
     const y = Math.max(0, Math.floor(st.minY - pad));
     const x2 = Math.min(this.W, Math.ceil(st.maxX + pad));
@@ -622,7 +667,9 @@ export class ColoringEngine {
       ctx.shadowBlur = 0;
       ctx.shadowColor = 'transparent';
     } else {
+      if (b.soft) ctx.filter = `blur(${Math.max(1, st.maxW * 0.3)}px)`;
       blit(this.raw);
+      ctx.filter = 'none';
     }
     if (b.kind === 'neon') blit(this.raw2);
     if (b.grain) {
@@ -633,6 +680,11 @@ export class ColoringEngine {
     if (st.clip) {
       ctx.globalCompositeOperation = 'destination-in';
       ctx.drawImage(this.mask, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+    }
+    if (b.atop) {
+      // shading/highlight shows only where there is paint on this layer
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(this.paint, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
     }
     ctx.restore();
   }
@@ -821,6 +873,51 @@ export class ColoringEngine {
   }
 
   // ---------- stickers (stay movable) ----------
+  // ---------- gradient by dragging inside an area ----------
+  _gradFill(ctx, g) {
+    const { reg } = g;
+    let { a, b } = g;
+    if (Math.hypot(b.x - a.x, b.y - a.y) < 8) { a = { x: reg.x, y: reg.y }; b = { x: reg.x, y: reg.y + reg.h }; }
+    const gr = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+    gr.addColorStop(0, this.color);
+    gr.addColorStop(1, this.color2 || lighten(this.color, 0.8));
+    ctx.save();
+    ctx.fillStyle = gr;
+    ctx.fillRect(reg.x, reg.y, reg.w, reg.h);
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.drawImage(this.mask, 0, 0);
+    ctx.restore();
+  }
+
+  _gradPreview() {
+    const g = this.gdrag;
+    this.preview.style.opacity = String(this.opacity);
+    this.preview.style.mixBlendMode = 'normal';
+    this.vctx.clearRect(0, 0, this.W, this.H);
+    this._gradFill(this.vctx, g);
+    // the drag line
+    const lw = Math.max(2, 3 / (this.s || 1));
+    this.vctx.save();
+    this.vctx.lineWidth = lw; this.vctx.strokeStyle = '#ffffff'; this.vctx.setLineDash([lw * 3, lw * 2]);
+    this.vctx.beginPath(); this.vctx.moveTo(g.a.x, g.a.y); this.vctx.lineTo(g.b.x, g.b.y); this.vctx.stroke();
+    this.vctx.restore();
+  }
+
+  _gradCommit(g) {
+    const bb = { x: g.reg.x, y: g.reg.y, w: g.reg.w, h: g.reg.h };
+    this.before = this.pctx.getImageData(0, 0, this.W, this.H);
+    const fc = mk(this.W, this.H);
+    this._gradFill(fc.getContext('2d'), g);
+    this.pctx.save();
+    this.pctx.globalCompositeOperation = 'destination-out';
+    this.pctx.drawImage(this.mask, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+    this.pctx.globalCompositeOperation = 'source-over';
+    this.pctx.globalAlpha = this.opacity;
+    this.pctx.drawImage(fc, bb.x, bb.y, bb.w, bb.h, bb.x, bb.y, bb.w, bb.h);
+    this.pctx.restore();
+    this._pushHistory(bb);
+  }
+
   stickerAt(x, y) {
     const src = this.sticker;
     if (!src) return false;
@@ -833,7 +930,7 @@ export class ColoringEngine {
       last = {
         id: 's' + Math.random().toString(36).slice(2, 9),
         kind: src.kind, ref: src.ref || null, text: src.text || null,
-        x: q.x, y: q.y, size, rot, flip: mirrored, alpha: this.opacity, color: this.color
+        x: q.x, y: q.y, size, rot, flip: mirrored, alpha: this.opacity, color: this.color, font: src.font || null
       };
       if (src.img) this._stkImg.set(src.ref, src.img);
       this.stickers.push(last);
@@ -861,7 +958,8 @@ export class ColoringEngine {
   }
 
   _stkFont(st) {
-    return `700 ${Math.round(st.size * 0.82)}px 'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji','Baloo Bhaijaan 2',system-ui,sans-serif`;
+    const fam = st.font ? `'${st.font}',` : '';
+    return `700 ${Math.round(st.size * 0.82)}px ${fam}'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji','Baloo Bhaijaan 2',system-ui,sans-serif`;
   }
 
   _hitSticker(x, y) {
@@ -961,6 +1059,7 @@ export class ColoringEngine {
     if (ch.rotBy != null) st.rot += ch.rotBy;
     if (ch.alpha != null) st.alpha = ch.alpha;
     if (ch.color != null) st.color = ch.color;
+    if (ch.font !== undefined) st.font = ch.font;
     this.renderStickers();
     if (record) this._pushStk(before);
     return true;
@@ -1010,7 +1109,7 @@ export class ColoringEngine {
 
   // share of the colorable area that has paint (0..1)
   coverage() {
-    const d = this.pctx.getImageData(0, 0, this.W, this.H).data;
+    const d = this.paintComposite().getContext('2d').getImageData(0, 0, this.W, this.H).data;
     const b = this.boundary;
     let tot = 0, painted = 0;
     for (let i = 0; i < b.length; i += 3) {
@@ -1052,7 +1151,7 @@ export class ColoringEngine {
   pickAt(x, y) {
     const ix = Math.max(0, Math.min(this.W - 1, Math.floor(x)));
     const iy = Math.max(0, Math.min(this.H - 1, Math.floor(y)));
-    const d = this.pctx.getImageData(ix, iy, 1, 1).data;
+    const d = this.paintComposite().getContext('2d').getImageData(ix, iy, 1, 1).data;
     let hex;
     if (d[3] < 20) hex = this.dark ? '#14102e' : '#ffffff';
     else hex = '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
@@ -1060,9 +1159,15 @@ export class ColoringEngine {
   }
 
   clearAll() {
-    this.before = this.pctx.getImageData(0, 0, this.W, this.H);
-    this.pctx.clearRect(0, 0, this.W, this.H);
-    this._pushHistory({ x: 0, y: 0, w: this.W, h: this.H });
+    const keep = this.active;
+    for (let i = 0; i < this.layers.length; i++) {
+      if (this.layerBlank(i)) continue;
+      this.setLayer(i);
+      this.before = this.pctx.getImageData(0, 0, this.W, this.H);
+      this.pctx.clearRect(0, 0, this.W, this.H);
+      this._pushHistory({ x: 0, y: 0, w: this.W, h: this.H });
+    }
+    this.setLayer(keep);
     if (this.stickers.length) {
       const before = this._stkSnap();
       this.stickers = []; this.selected = null;
@@ -1080,7 +1185,7 @@ export class ColoringEngine {
     const after = this.pctx.getImageData(bb.x, bb.y, bb.w, bb.h);
     this.before = null;
     const bytes = before.data.length * 2;
-    this.undoStack.push({ ...bb, before, after, bytes });
+    this.undoStack.push({ ...bb, before, after, bytes, layer: this.active });
     this.historyBytes += bytes;
     for (const r of this.redoStack) this.historyBytes -= r.bytes;
     this.redoStack = [];
@@ -1098,7 +1203,7 @@ export class ColoringEngine {
     const h = this.undoStack.pop();
     if (!h) return;
     if (h.type === 'stk') this._stkRestore(h.before);
-    else this.pctx.putImageData(h.before, h.x, h.y);
+    else this.layers[h.layer ?? 1].getContext('2d').putImageData(h.before, h.x, h.y);
     this.redoStack.push(h);
     this.onHistory();
     this.onCommit();
@@ -1108,7 +1213,7 @@ export class ColoringEngine {
     const h = this.redoStack.pop();
     if (!h) return;
     if (h.type === 'stk') this._stkRestore(h.after);
-    else this.pctx.putImageData(h.after, h.x, h.y);
+    else this.layers[h.layer ?? 1].getContext('2d').putImageData(h.after, h.x, h.y);
     this.undoStack.push(h);
     this.onHistory();
     this.onCommit();
@@ -1122,7 +1227,7 @@ export class ColoringEngine {
     const ctx = c.getContext('2d');
     ctx.fillStyle = this.dark ? '#14102e' : '#ffffff';
     ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(this.paint, 0, 0, w, h);
+    for (const l of this.layers) if (l.style.visibility !== 'hidden') ctx.drawImage(l, 0, 0, w, h);
     ctx.drawImage(this.line, 0, 0, w, h);
     if (this.stickers.length) {
       ctx.save();
@@ -1138,6 +1243,7 @@ export class ColoringEngine {
   }
 
   exportPNG() { return this.toBlob(this.composite()); }
-  exportPaint() { return this.toBlob(this.paint); }
+  exportPaint() { return this.toBlob(this.layers[1]); }
+  exportLayer(i) { return this.toBlob(this.layers[i]); }
   thumbnail() { return this.toBlob(this.composite(360), 'image/jpeg', 0.85); }
 }

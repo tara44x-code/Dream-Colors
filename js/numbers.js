@@ -113,7 +113,7 @@ export function drawNumbers(engine, data) {
   const { W, H } = engine;
   const ctx = engine.nums.getContext('2d');
   ctx.clearRect(0, 0, W, H);
-  const paint = engine.pctx.getImageData(0, 0, W, H).data;
+  const paint = engine.paintComposite().getContext('2d').getImageData(0, 0, W, H).data;
   let left = 0;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';

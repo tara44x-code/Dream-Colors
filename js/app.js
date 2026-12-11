@@ -1,7 +1,7 @@
 // Dream Colors — app shell: library, coloring screen, gallery, settings
 import { t, L, getLang, setLang, applyDir } from './i18n.js';
 import { ColoringEngine } from './engine.js';
-import { TOOL_ORDER, TOOL_ICONS, FILL_STYLES, paletteFor, fillPattern } from './brushes.js';
+import { TOOL_ORDER, TOOL_ICONS, FILL_STYLES, paletteFor, fillPattern, lighten, shade } from './brushes.js';
 import {
   loadAllPacks, loadPack, lineImage, colorImage, thumbUrl,
   getUserPackUrls, setUserPackUrls
@@ -11,11 +11,23 @@ import { classify, isPhoto, toLineArt } from './lineart.js';
 import { buildNumbers, drawNumbers } from './numbers.js';
 import { confetti, cheer } from './effects.js';
 import { STICKERS, stickerUrl, stickerImage } from './stickers.js';
+import { mountPicker } from './colorpicker.js';
+import { pdfFromCanvas } from './pdf.js';
 
 const REPO_URL = 'https://github.com/tara44x-code/Dream-Colors';
 const APK_URL = REPO_URL + '/releases/latest/download/DreamColors.apk';
 const RELEASE_API = 'https://api.github.com/repos/tara44x-code/Dream-Colors/releases/latest';
 const MAX_FRAMES = 500;
+// Arabic fonts for word stickers (from Google Fonts; without internet the phone's font is used)
+const FONTS = [
+  { id: 'Baloo Bhaijaan 2', label: 'بالو' },
+  { id: 'Lalezar', label: 'لاله‌زار' },
+  { id: 'Reem Kufi', label: 'كوفي' },
+  { id: 'Aref Ruqaa', label: 'رقعة' },
+  { id: 'Amiri', label: 'أميري' },
+  { id: 'Rakkas', label: 'رقّاص' },
+  { id: 'Cairo', label: 'القاهرة' }
+];
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
@@ -80,6 +92,9 @@ const ICON = {
   page: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 14c2-3 4 1 6-2"/></svg>',
   lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
   unlock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></svg>',
+  compare: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 2v20"/><path d="M7 12l-2 0M19 12l-2 0"/></svg>',
+  print: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 14h12v7H6z"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   layers: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg>',
   pen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
   swap: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4L3 8l4 4"/><path d="M3 8h14"/><path d="M17 20l4-4-4-4"/><path d="M21 16H7"/></svg>',
@@ -539,6 +554,8 @@ async function viewColor(packId, itemId) {
           <span>${t('detail')}</span>
           <div class="sym">${['low', 'medium', 'high'].map((d) => `<button type="button" data-detail="${d}">${t('details.' + d)}</button>`).join('')}</div>
         </div>
+        <button type="button" role="menuitem" id="compareBtn">${ICON.compare}<span>${t('compare')}</span></button>
+        <button type="button" role="menuitem" id="pdfBtn">${ICON.print}<span>${t('printPdf')}</span></button>
         <button type="button" role="menuitem" id="clearBtn" class="danger">${ICON.trash}<span>${t('clear')}</span></button>
       </div>
     </div>
@@ -565,6 +582,9 @@ async function viewColor(packId, itemId) {
         <div class="options stickers" role="group" aria-label="${t('tools.sticker')}">
           ${STICKERS.map((s) => `<button type="button" class="stk" data-stk="${s.id}" aria-label="${s.id}" aria-pressed="false"><img src="${stickerUrl(s.id)}" alt=""></button>`).join('')}
         </div>
+        <div class="options fonts" id="fontRow" role="group" aria-label="${t('font')}">
+          ${FONTS.map((f) => `<button type="button" class="opt font-opt" data-font="${f.id}" style="font-family:'${f.id}',sans-serif" aria-pressed="false">${f.label}</button>`).join('')}
+        </div>
         <form class="stk-text" id="stkTextForm">
           <input type="text" id="stkText" maxlength="14" placeholder="${t('stkTextPh')}" aria-label="${t('stkTextPh')}" enterkeyhint="done">
           <button type="submit" class="mini-btn">${t('use')}</button>
@@ -578,7 +598,16 @@ async function viewColor(packId, itemId) {
           <button type="button" data-stkact="done" class="ok">${t('done')}</button>
         </div>
       </div>
+      <div class="options" id="gradOpts" role="group" aria-label="${t('color2')}" hidden>
+        <span class="opt-label">${t('color2')}</span>
+        ${['light', 'dark', 'white', 'prev'].map((g) => `<button type="button" class="opt" data-g2="${g}" aria-pressed="false"><span class="g2-dot" data-g2dot="${g}"></span><span>${t('g2.' + g)}</span></button>`).join('')}
+      </div>
       <div class="swatches" id="swatches"></div>
+      ${toolMode === 'adults' ? `<div class="layers-row" role="group" aria-label="${t('layer')}">
+        <span>${t('layer')}</span>
+        ${[0, 1, 2].map((i) => `<button type="button" data-layer="${i}" class="${i === 1 ? 'on' : ''}" aria-pressed="${i === 1}">${t('layers.' + i)}</button>`).join('')}
+        <button type="button" class="eye" id="layerEye" aria-pressed="true" aria-label="${t('hideLayer')}" title="${t('hideLayer')}">${ICON.eye}</button>
+      </div>` : ''}
       <div class="sliders">
         <div class="two-sliders">
           <label class="slider" id="sizeRow"><span>${t('size')}</span><input type="range" id="size" min="2" max="120" value="28"><span class="size-dot" id="sizeDot"></span></label>
@@ -624,6 +653,8 @@ async function viewColor(packId, itemId) {
     });
     $('sizeRow').classList.toggle('dim', id === 'fill' || id === 'picker');
     $('fillStyles').hidden = id !== 'fill' || !!st.numbers;
+    $('gradOpts').hidden = id !== 'gfill';
+    if (id === 'gfill') { updateGradDots(); toast(t('gfillHint')); }
     $('stickers').hidden = id !== 'sticker';
     if (id !== 'sticker') engine.select(null);
     if (id === 'sticker' && !st.sticker) pickSticker(STICKERS[0].id);
@@ -646,7 +677,7 @@ async function viewColor(packId, itemId) {
     text = String(text || '').trim();
     if (!text) return;
     st.sticker = 'text';
-    engine.sticker = { kind: 'text', text };
+    engine.sticker = { kind: 'text', text, font: st.font || null };
     app.querySelectorAll('.stk').forEach((b) => { b.classList.remove('on'); b.setAttribute('aria-pressed', 'false'); });
     $('stkText').classList.add('on');
     toast(t('stkTapToPlace'));
@@ -690,6 +721,7 @@ async function viewColor(packId, itemId) {
   }
 
   function setColor(c, remember) {
+    if (st.color && st.color !== c.toLowerCase()) st.prevColor = st.color;
     st.color = c.toLowerCase();
     engine.color = st.color;
     if (st.tool === 'sticker' && engine.selected) engine.editSelected({ color: st.color });
@@ -701,6 +733,7 @@ async function viewColor(packId, itemId) {
     renderSwatches();
     updateSizeDot();
     drawFillPreviews();
+    if (st.tool === 'gfill') updateGradDots();
   }
 
   function renderSwatches() {
@@ -716,11 +749,56 @@ async function viewColor(packId, itemId) {
     $('swatches').innerHTML = `
       ${pal.map(sw).join('')}
       ${recent.length ? `<span class="sw-sep" aria-hidden="true"></span>${recent.map(sw).join('')}` : ''}
-      <label class="sw custom" title="${t('customColor')}" style="--c:${st.color}"><input type="color" id="customColor" value="${st.color}" aria-label="${t('customColor')}"><span aria-hidden="true">+</span></label>`;
+      ${myColors().length ? `<span class="sw-sep" aria-hidden="true"></span>${myColors().map(sw).join('')}` : ''}
+      <button type="button" class="sw custom" id="customColor" title="${t('customColor')}" aria-label="${t('customColor')}" style="--c:${st.color}"><span aria-hidden="true">+</span></button>`;
     $('swatches').querySelectorAll('[data-c]').forEach((b) => b.onclick = () => setColor(b.dataset.c, false));
-    const cc = $('customColor');
-    cc.oninput = () => { st.color = cc.value; engine.color = cc.value; cc.parentElement.style.setProperty('--c', cc.value); updateSizeDot(); };
-    cc.onchange = () => setColor(cc.value, true);
+    $('customColor').onclick = openPicker;
+  }
+
+  // ---- professional color picker with "my colors"
+  function myColors() { try { return JSON.parse(ls('dc.myPal', '[]')) || []; } catch (e) { return []; } }
+  function openPicker() {
+    const m = modal(`
+      <div class="modal-head"><h2>${t('customColor')}</h2><button type="button" class="icon-btn small" id="cpClose" aria-label="${t('cancel')}">${ICON.close}</button></div>
+      <div id="cpRoot"></div>
+      <div class="cp-mine" id="cpMine"></div>
+      <div class="row-btns">
+        <button class="btn" type="button" id="cpUse">${t('use')}</button>
+        <button class="btn ghost" type="button" id="cpSave">${ICON.heart}${t('saveColor')}</button>
+      </div>`, 'small');
+    const picker = mountPicker(m.el.querySelector('#cpRoot'), st.color);
+    const drawMine = () => {
+      const list = myColors();
+      m.el.querySelector('#cpMine').innerHTML = list.length
+        ? list.map((c) => `<span class="cp-chip"><button type="button" class="sw" data-mc="${c}" style="--c:${c}" aria-label="${c}"></button><button type="button" class="cp-x" data-rm="${c}" aria-label="${t('remove')}">×</button></span>`).join('')
+        : `<p class="hint">${t('myColorsEmpty')}</p>`;
+      m.el.querySelectorAll('[data-mc]').forEach((b) => b.onclick = () => picker.set(b.dataset.mc));
+      m.el.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => { lsSet('dc.myPal', JSON.stringify(myColors().filter((c) => c !== b.dataset.rm))); drawMine(); renderSwatches(); });
+    };
+    drawMine();
+    m.el.querySelector('#cpClose').onclick = m.close;
+    m.el.querySelector('#cpUse').onclick = () => { setColor(picker.get(), true); m.close(); };
+    m.el.querySelector('#cpSave').onclick = () => {
+      const c = picker.get().toLowerCase();
+      lsSet('dc.myPal', JSON.stringify([c, ...myColors().filter((x) => x !== c)].slice(0, 16)));
+      drawMine(); setColor(c, false); toast(t('colorSaved'));
+    };
+  }
+
+  // ---- gradient: second color
+  function color2For(g) {
+    if (g === 'dark') return shade(st.color, -0.55);
+    if (g === 'white') return '#ffffff';
+    if (g === 'prev') return st.prevColor || lighten(st.color, 0.8);
+    return lighten(st.color, 0.75);
+  }
+  function setG2(g) {
+    st.g2 = g; engine.color2 = color2For(g);
+    app.querySelectorAll('[data-g2]').forEach((b) => { const on = b.dataset.g2 === g; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  }
+  function updateGradDots() {
+    app.querySelectorAll('[data-g2dot]').forEach((d) => { d.style.background = color2For(d.dataset.g2dot); });
+    setG2(st.g2 || 'light');
   }
 
   function updateSizeDot() {
@@ -847,6 +925,68 @@ async function viewColor(packId, itemId) {
     await deliver(blob, name);
   };
 
+  // ---- layers
+  app.querySelectorAll('[data-layer]').forEach((b) => b.onclick = () => {
+    const i = Number(b.dataset.layer);
+    engine.setLayer(i);
+    app.querySelectorAll('[data-layer]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+    const vis = engine.layers[i].style.visibility !== 'hidden';
+    if ($('layerEye')) { $('layerEye').setAttribute('aria-pressed', vis); $('layerEye').classList.toggle('off', !vis); }
+    toast(t('layerHint.' + i));
+  });
+  if ($('layerEye')) $('layerEye').onclick = () => {
+    const i = engine.active, vis = engine.layers[i].style.visibility === 'hidden';
+    engine.setLayerVisible(i, vis);
+    $('layerEye').setAttribute('aria-pressed', vis);
+    $('layerEye').classList.toggle('off', !vis);
+  };
+  // ---- gradient options
+  app.querySelectorAll('[data-g2]').forEach((b) => b.onclick = () => setG2(b.dataset.g2));
+  // ---- fonts for word stickers
+  function markFont(f) { app.querySelectorAll('[data-font]').forEach((b) => { const on = b.dataset.font === f; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }); }
+  app.querySelectorAll('[data-font]').forEach((b) => b.onclick = async () => {
+    const f = b.dataset.font;
+    st.font = f; markFont(f);
+    try { await document.fonts.load(`700 60px "${f}"`, 'أب ab'); } catch (e) { /* offline: system font */ }
+    if (engine.sticker && engine.sticker.kind === 'text') engine.sticker.font = f;
+    const sel = engine.stickers.find((x) => x.id === engine.selected);
+    if (sel && sel.kind === 'text') engine.editSelected({ font: f });
+    else engine.renderStickers();
+  });
+  markFont(st.font = FONTS[0].id);
+  // ---- before / after
+  $('compareBtn').onclick = () => { closeMenu(); showCompare(); };
+  function showCompare() {
+    const after = engine.composite(1400);
+    const before = document.createElement('canvas');
+    before.width = after.width; before.height = after.height;
+    const bx = before.getContext('2d');
+    bx.fillStyle = engine.dark ? '#14102e' : '#fff'; bx.fillRect(0, 0, before.width, before.height);
+    bx.drawImage(engine.line, 0, 0, before.width, before.height);
+    const m = modal(`
+      <div class="modal-head">${ICON.compare}<h2>${t('compare')}</h2><button type="button" class="icon-btn small" id="cmpClose" aria-label="${t('cancel')}">${ICON.close}</button></div>
+      <div class="cmp" id="cmp" style="aspect-ratio:${after.width}/${after.height}">
+        <img class="cmp-a" alt="" src="${after.toDataURL('image/jpeg', 0.9)}">
+        <img class="cmp-b" id="cmpB" alt="" src="${before.toDataURL('image/png')}">
+        <div class="cmp-bar" id="cmpBar"><span></span></div>
+      </div>
+      <p class="hint">${t('compareHint')}</p>`, 'video');
+    const box = m.el.querySelector('#cmp'), b = m.el.querySelector('#cmpB'), bar = m.el.querySelector('#cmpBar');
+    const setAt = (k) => { k = Math.max(0, Math.min(1, k)); b.style.clipPath = `inset(0 ${(1 - k) * 100}% 0 0)`; bar.style.left = (k * 100) + '%'; };
+    setAt(0.5);
+    const go = (e) => { const r = box.getBoundingClientRect(); setAt((e.clientX - r.left) / r.width); };
+    box.addEventListener('pointerdown', (e) => { box.setPointerCapture(e.pointerId); go(e); });
+    box.addEventListener('pointermove', (e) => { if (e.buttons || e.pointerType === 'touch') go(e); });
+    m.el.querySelector('#cmpClose').onclick = m.close;
+  }
+  // ---- print-ready PDF (A4)
+  $('pdfBtn').onclick = async () => {
+    closeMenu();
+    await saveNow();
+    const pdf = await pdfFromCanvas(engine.composite());
+    await deliver(pdf, `dream-colors-${String(item.id).replace(/[^\w-]+/g, '') || 'art'}.pdf`);
+  };
+
   engine.onHistory = updateHistory;
   engine.onPick = (hex) => { setColor(hex, true); if (st.prevTool) { setTool(st.prevTool); st.prevTool = null; } };
 
@@ -865,6 +1005,7 @@ async function viewColor(packId, itemId) {
       }
       const [paint, thumb] = await Promise.all([engine.exportPaint(), engine.thumbnail()]);
       const rec = { key, packId: pack.id, itemId: item.id, name: item.name, paint, thumb, dark: engine.dark, updated: Date.now(), celebrated: st.celebrated, stickers: engine.stickersData() };
+      for (const [i, name] of [[0, 'bg'], [2, 'top']]) if (!engine.layerBlank(i)) rec[name] = await engine.exportLayer(i);
       await store.put('works', rec);
       S.works.set(key, rec);
     } catch (e) { console.warn('save failed', e); }
@@ -995,6 +1136,15 @@ async function viewColor(packId, itemId) {
         if (!alive) return;
         await engine.loadPaint(img);
       } finally { URL.revokeObjectURL(url); }
+    }
+    for (const [i, name] of [[0, 'bg'], [2, 'top']]) {
+      if (!saved || !saved[name]) continue;
+      const u = URL.createObjectURL(saved[name]);
+      try {
+        const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = u; });
+        if (!alive) return;
+        await engine.loadPaint(img, i);
+      } finally { URL.revokeObjectURL(u); }
     }
     if (saved && saved.stickers && saved.stickers.length) {
       for (const ref of new Set(saved.stickers.filter((x) => x.kind === 'img').map((x) => x.ref))) {
