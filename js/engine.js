@@ -233,6 +233,14 @@ export class ColoringEngine {
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
     const touches = [...this.pointers.values()].filter((p) => p.type === 'touch');
 
+    if (e.pointerType === 'touch' && touches.length >= 2 && this.tool === 'sticker' && this.selected) {
+      const sel = this.stickers.find((x) => x.id === this.selected);
+      const before = this.drag ? this.drag.before : this._stkSnap();
+      this.drag = null; this.pendingTap = null;
+      const [a, b] = touches;
+      this.stkPinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, a0: Math.atan2(b.y - a.y, b.x - a.x), size0: sel.size, rot0: sel.rot, before };
+      return;
+    }
     if (e.pointerType === 'touch' && touches.length >= 2) {
       if (this.stroke) this._cancelStroke();
       if (this.drag) { this._stkRestore(this.drag.before); this.drag = null; }
@@ -255,6 +263,11 @@ export class ColoringEngine {
     const p = this._toCanvas(e);
     const tool = this.tool;
     if (tool === 'sticker') {
+      const h = this._hitHandle(p.x, p.y);
+      if (h) {
+        this.resize = { id: e.pointerId, sid: h.id, d0: Math.hypot(p.x - h.x, p.y - h.y) || 1, a0: Math.atan2(p.y - h.y, p.x - h.x), size0: h.size, rot0: h.rot, before: this._stkSnap() };
+        return;
+      }
       const hit = this._hitSticker(p.x, p.y);
       if (hit) {
         this.select(hit.id);
@@ -282,6 +295,31 @@ export class ColoringEngine {
       this._applyView();
       return;
     }
+    if (this.stkPinch) {
+      const t = [...this.pointers.values()].filter((q) => q.type === 'touch').slice(0, 2);
+      const sel = this.stickers.find((x) => x.id === this.selected);
+      if (t.length === 2 && sel) {
+        const d = Math.hypot(t[0].x - t[1].x, t[0].y - t[1].y);
+        const a = Math.atan2(t[1].y - t[0].y, t[1].x - t[0].x);
+        sel.size = Math.max(20, Math.min(Math.max(this.W, this.H) * 2, this.stkPinch.size0 * d / this.stkPinch.d0));
+        sel.rot = this.stkPinch.rot0 + (a - this.stkPinch.a0);
+        this.renderStickers();
+        this.onSelect(sel);
+      }
+      return;
+    }
+    if (this.resize && this.resize.id === e.pointerId) {
+      const p = this._toCanvas(e);
+      const sel = this.stickers.find((x) => x.id === this.resize.sid);
+      if (sel) {
+        const r = this.resize;
+        sel.size = Math.max(20, Math.min(Math.max(this.W, this.H) * 2, r.size0 * Math.hypot(p.x - sel.x, p.y - sel.y) / r.d0));
+        sel.rot = r.rot0 + (Math.atan2(p.y - sel.y, p.x - sel.x) - r.a0);
+        this.renderStickers();
+        this.onSelect(sel);
+      }
+      return;
+    }
     if (this.drag && this.drag.id === e.pointerId) {
       const p = this._toCanvas(e);
       const st = this.stickers.find((x) => x.id === this.drag.sid);
@@ -307,6 +345,20 @@ export class ColoringEngine {
 
   _up(e) {
     this.pointers.delete(e.pointerId);
+    if (this.stkPinch) {
+      if ([...this.pointers.values()].filter((q) => q.type === 'touch').length < 2) {
+        const b = this.stkPinch.before;
+        this.stkPinch = null;
+        this._pushStk(b);
+      }
+      return;
+    }
+    if (this.resize && this.resize.id === e.pointerId) {
+      const b = this.resize.before;
+      this.resize = null;
+      this._pushStk(b);
+      return;
+    }
     if (this.gesture) {
       if ([...this.pointers.values()].filter((p) => p.type === 'touch').length < 2) this.gesture = null;
       else this._startGesture();
@@ -825,6 +877,23 @@ export class ColoringEngine {
     return null;
   }
 
+  // corner handles of the selected sticker: drag one to resize and turn it
+  _hitHandle(x, y) {
+    const st = this.stickers.find((q) => q.id === this.selected);
+    if (!st) return null;
+    const { w, h } = this._stkBox(st);
+    // big enough for a finger, but never so big that the middle of a small sticker counts as a corner
+    const rad = Math.max(14, Math.min(26 / (this.s || 1), 0.3 * Math.min(w, h) + 10));
+    const c = Math.cos(st.rot), s2 = Math.sin(st.rot);
+    for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const lx = sx * (w / 2 + 10), ly = sy * (h / 2 + 10);
+      const hx = st.x + lx * c - ly * s2, hy = st.y + lx * s2 + ly * c;
+      const dc = Math.hypot(x - hx, y - hy);
+      if (dc <= rad && dc < Math.hypot(x - st.x, y - st.y)) return st;
+    }
+    return null;
+  }
+
   _drawSticker(ctx, st) {
     const { w, h } = this._stkBox(st);
     ctx.save();
@@ -866,9 +935,11 @@ export class ColoringEngine {
         ctx.strokeStyle = '#5B3DF5';
         ctx.strokeRect(-w / 2 - 10, -h / 2 - 10, w + 20, h + 20);
         ctx.setLineDash([]);
-        ctx.fillStyle = '#5B3DF5';
+        const hr = Math.max(lw * 4, 11 / (this.s || 1));
         for (const [cx, cy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-          ctx.beginPath(); ctx.arc(cx * (w / 2 + 10), cy * (h / 2 + 10), lw * 3, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(cx * (w / 2 + 10), cy * (h / 2 + 10), hr, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff'; ctx.fill();
+          ctx.lineWidth = Math.max(2, hr / 3); ctx.strokeStyle = '#5B3DF5'; ctx.stroke();
         }
         ctx.restore();
       }
