@@ -252,21 +252,33 @@ function updater() {
   return isNative() && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorUpdater;
 }
 
+// The newest app files are published on the "live" branch: GitHub serves them there directly
+// (release downloads go through a redirect that the updater could not follow).
+const LIVE_URL = 'https://raw.githubusercontent.com/tara44x-code/Dream-Colors/live/';
+
+async function latestBuild() {
+  try {
+    const r = await fetch(LIVE_URL + 'version.json?t=' + Date.now(), { cache: 'no-store' });
+    if (r.ok) return { build: Number((await r.json()).build), zip: LIVE_URL + 'web.zip' };
+  } catch (e) { /* try the release */ }
+  const r = await fetch(RELEASE_API, { headers: { Accept: 'application/vnd.github+json' } });
+  if (!r.ok) throw new Error('GitHub ' + r.status);
+  const rel = await r.json();
+  const web = (rel.assets || []).find((a) => a.name === 'web.zip');
+  return { build: Number(String(rel.tag_name || '').split('.').pop()), zip: web ? web.browser_download_url : null };
+}
+
 async function liveUpdate() {
   const U = updater();
   if (!U || !S.build) return false;
   try {
-    const r = await fetch(RELEASE_API, { headers: { Accept: 'application/vnd.github+json' } });
-    if (!r.ok) return false;
-    const rel = await r.json();
-    const latest = Number(String(rel.tag_name || '').split('.').pop());
-    if (!(latest > Number(S.build))) return false;
-    const web = (rel.assets || []).find((a) => a.name === 'web.zip');
-    if (!web) { setUpdState('no web.zip in ' + rel.tag_name); return false; }
+    const { build, zip } = await latestBuild();
+    if (!(build > Number(S.build))) { setUpdState('up to date (1.' + build + ')'); return false; }
+    if (!zip) { setUpdState('no web.zip for 1.' + build); return false; }
     toast(t('updating'), 4000);
-    setUpdState('downloading 1.' + latest);
-    const bundle = await U.download({ url: web.browser_download_url || `${REPO_URL}/releases/download/${rel.tag_name}/web.zip`, version: '1.' + latest });
-    setUpdState('downloaded 1.' + latest + ' (' + bundle.id + ')');
+    setUpdState('downloading 1.' + build);
+    const bundle = await U.download({ url: zip, version: '1.' + build });
+    setUpdState('downloaded 1.' + build + ' (' + bundle.id + ')');
     if (location.hash.startsWith('#/color')) {
       await U.next({ id: bundle.id });   // used the next time the app opens: no interruption
       toast(t('updateNext'), 4000);
@@ -293,11 +305,8 @@ async function checkUpdate() {
     S.build = (await v.json()).build;
   } catch (e) { return; }
   try {
-    const r = await fetch(RELEASE_API, { headers: { Accept: 'application/vnd.github+json' } });
-    if (!r.ok) return;
-    const rel = await r.json();
-    const latest = Number(String(rel.tag_name || '').split('.').pop());
-    if (latest > Number(S.build)) S.update = { version: '1.' + latest };
+    const { build } = await latestBuild();
+    if (build > Number(S.build)) S.update = { version: '1.' + build };
   } catch (e) { /* offline */ }
 }
 

@@ -124,3 +124,15 @@ jobs:
             DreamColors.apk
             web.zip
           make_latest: true
+
+      - name: Publish the live update on the live branch
+        run: |
+          mkdir -p /tmp/live
+          cp web.zip /tmp/live/
+          echo '{"build": ${{ github.run_number }}}' > /tmp/live/version.json
+          cd /tmp/live
+          git init -q
+          git checkout -q -b live
+          git add .
+          git -c user.name="github-actions" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Live update 1.${{ github.run_number }}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" live
