@@ -42,7 +42,11 @@ export class ColoringEngine {
     this.penSeen = false;
     this.sym = 1;            // symmetry: 1 (off), 2 (mirror), 4, 8 (kaleidoscope)
     this.fillStyle = 'solid'; // solid | gradient | dots | stripes | stars | hearts
-    this.sticker = null;     // HTMLImageElement for the sticker tool
+    this.sticker = null;     // what the sticker tool places: { kind: 'img', ref, img } or { kind: 'text', text }
+    this.stickers = [];      // placed stickers stay movable: { id, kind, ref|text, x, y, size, rot }
+    this.selected = null;    // id of the sticker being edited
+    this._stkImg = new Map();
+    this.onSelect = () => {};
 
     this.undoStack = [];
     this.redoStack = [];
@@ -84,6 +88,7 @@ export class ColoringEngine {
     this.paint = mk(W, H); this.paint.className = 'layer paint';
     this.preview = mk(W, H); this.preview.className = 'layer preview';
     this.nums = mk(W, H); this.nums.className = 'layer nums';
+    this.stk = mk(W, H); this.stk.className = 'layer stk-layer';
     this.line = mk(W, H); this.line.className = 'layer line';
     this.raw = mk(W, H);
     this.raw2 = mk(W, H);
@@ -97,7 +102,8 @@ export class ColoringEngine {
     this.sheet.innerHTML = '';
     this.sheet.style.width = W + 'px';
     this.sheet.style.height = H + 'px';
-    this.sheet.append(this.paint, this.nums, this.preview, this.line);
+    this.sheet.append(this.paint, this.nums, this.preview, this.line, this.stk);
+    this.stickers = []; this.selected = null;
     this._regionMap = null;
 
     // Analyse line art → boundary map + line alpha
@@ -147,6 +153,7 @@ export class ColoringEngine {
   }
 
   isBlank() {
+    if (this.stickers.length) return false;
     const d = this.pctx.getImageData(0, 0, this.W, this.H).data;
     for (let i = 3; i < d.length; i += 16) if (d[i]) return false;
     return true;
@@ -228,6 +235,7 @@ export class ColoringEngine {
 
     if (e.pointerType === 'touch' && touches.length >= 2) {
       if (this.stroke) this._cancelStroke();
+      if (this.drag) { this._stkRestore(this.drag.before); this.drag = null; }
       this.pendingTap = null;
       this.pan = null;
       this._startGesture();
@@ -246,7 +254,17 @@ export class ColoringEngine {
 
     const p = this._toCanvas(e);
     const tool = this.tool;
-    if (tool === 'fill' || tool === 'picker' || tool === 'sticker') {
+    if (tool === 'sticker') {
+      const hit = this._hitSticker(p.x, p.y);
+      if (hit) {
+        this.select(hit.id);
+        this.drag = { id: e.pointerId, sid: hit.id, ox: p.x - hit.x, oy: p.y - hit.y, before: this._stkSnap(), moved: false };
+        return;
+      }
+      this.pendingTap = { id: e.pointerId, x: e.clientX, y: e.clientY, p };
+      return;
+    }
+    if (tool === 'fill' || tool === 'picker') {
       this.pendingTap = { id: e.pointerId, x: e.clientX, y: e.clientY, p };
       return;
     }
@@ -262,6 +280,17 @@ export class ColoringEngine {
       this.tx = this.pan.tx + (e.clientX - this.pan.x);
       this.ty = this.pan.ty + (e.clientY - this.pan.y);
       this._applyView();
+      return;
+    }
+    if (this.drag && this.drag.id === e.pointerId) {
+      const p = this._toCanvas(e);
+      const st = this.stickers.find((x) => x.id === this.drag.sid);
+      if (st) {
+        st.x = Math.max(0, Math.min(this.W, p.x - this.drag.ox));
+        st.y = Math.max(0, Math.min(this.H, p.y - this.drag.oy));
+        this.drag.moved = true;
+        this.renderStickers();
+      }
       return;
     }
     if (this.pendingTap && this.pendingTap.id === e.pointerId) {
@@ -284,12 +313,22 @@ export class ColoringEngine {
       return;
     }
     if (this.pan && this.pan.id === e.pointerId) { this.pan = null; return; }
+    if (this.drag && this.drag.id === e.pointerId) {
+      const d = this.drag;
+      this.drag = null;
+      if (d.moved) this._pushStk(d.before);
+      return;
+    }
     if (this.pendingTap && this.pendingTap.id === e.pointerId) {
       const { p } = this.pendingTap;
       this.pendingTap = null;
       if (e.type === 'pointercancel') return;
       if (this.tool === 'fill') this.fillAt(p.x, p.y);
-      else if (this.tool === 'sticker') this.stickerAt(p.x, p.y);
+      else if (this.tool === 'sticker') {
+        // tapping empty space: first tap only puts the edited sticker down, the next one adds a new sticker
+        if (this.selected) this.select(null);
+        else this.stickerAt(p.x, p.y);
+      }
       else this.pickAt(p.x, p.y);
       return;
     }
@@ -729,29 +768,173 @@ export class ColoringEngine {
     return true;
   }
 
+  // ---------- stickers (stay movable) ----------
   stickerAt(x, y) {
-    const img = this.sticker;
-    if (!img) return false;
+    const src = this.sticker;
+    if (!src) return false;
+    const before = this._stkSnap();
     const size = Math.max(40, this.size * 4);
-    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
-    const k = size / Math.max(iw, ih);
-    const w = iw * k, h = ih * k;
-    this.before = this.pctx.getImageData(0, 0, this.W, this.H);
-    for (const M of this._xforms()) {
-      this.pctx.save();
-      this.pctx.setTransform(M);
-      this.pctx.globalAlpha = this.opacity;
-      this.pctx.drawImage(img, x - w / 2, y - h / 2, w, h);
-      this.pctx.restore();
+    let last = null;
+    for (const q of this._mapPoints(x, y)) {
+      const mirrored = q.M.a * q.M.d - q.M.b * q.M.c < 0;
+      const rot = Math.atan2(q.M.b, q.M.a);
+      last = {
+        id: 's' + Math.random().toString(36).slice(2, 9),
+        kind: src.kind, ref: src.ref || null, text: src.text || null,
+        x: q.x, y: q.y, size, rot, flip: mirrored, alpha: this.opacity, color: this.color
+      };
+      if (src.img) this._stkImg.set(src.ref, src.img);
+      this.stickers.push(last);
     }
-    const bb = this._symBox({
-      x: Math.max(0, Math.floor(x - w / 2)), y: Math.max(0, Math.floor(y - h / 2)),
-      w: Math.ceil(Math.min(this.W, x + w / 2) - Math.max(0, x - w / 2)) + 1,
-      h: Math.ceil(Math.min(this.H, y + h / 2) - Math.max(0, y - h / 2)) + 1
-    });
-    bb.w = Math.min(bb.w, this.W - bb.x); bb.h = Math.min(bb.h, this.H - bb.y);
-    this._pushHistory(bb);
+    this.selected = last.id;
+    this.renderStickers();
+    this._pushStk(before);
+    this.onSelect(last);
     return true;
+  }
+
+  registerStickerImage(ref, img) { this._stkImg.set(ref, img); }
+
+  _stkBox(st) {
+    if (st.kind === 'text') {
+      const ctx = this.stk.getContext('2d');
+      ctx.font = this._stkFont(st);
+      const w = Math.max(st.size * 0.5, ctx.measureText(st.text || '').width);
+      return { w, h: st.size };
+    }
+    const img = this._stkImg.get(st.ref);
+    const iw = img ? (img.naturalWidth || img.width) : 1, ih = img ? (img.naturalHeight || img.height) : 1;
+    const k = st.size / Math.max(iw, ih);
+    return { w: iw * k, h: ih * k };
+  }
+
+  _stkFont(st) {
+    return `700 ${Math.round(st.size * 0.82)}px 'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji','Baloo Bhaijaan 2',system-ui,sans-serif`;
+  }
+
+  _hitSticker(x, y) {
+    for (let i = this.stickers.length - 1; i >= 0; i--) {
+      const st = this.stickers[i];
+      const { w, h } = this._stkBox(st);
+      const c = Math.cos(-st.rot), s2 = Math.sin(-st.rot);
+      const dx = x - st.x, dy = y - st.y;
+      const lx = dx * c - dy * s2, ly = dx * s2 + dy * c;
+      const pad = 12;
+      if (Math.abs(lx) <= w / 2 + pad && Math.abs(ly) <= h / 2 + pad) return st;
+    }
+    return null;
+  }
+
+  _drawSticker(ctx, st) {
+    const { w, h } = this._stkBox(st);
+    ctx.save();
+    ctx.translate(st.x, st.y);
+    ctx.rotate(st.rot);
+    if (st.flip) ctx.scale(-1, 1);
+    ctx.globalAlpha = st.alpha ?? 1;
+    if (st.kind === 'text') {
+      ctx.font = this._stkFont(st);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = Math.max(3, st.size / 12);
+      ctx.strokeStyle = '#ffffff';
+      ctx.strokeText(st.text, 0, st.size * 0.04);
+      ctx.fillStyle = st.color || '#1E1442';
+      ctx.fillText(st.text, 0, st.size * 0.04);
+    } else {
+      const img = this._stkImg.get(st.ref);
+      if (img) ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    }
+    ctx.restore();
+    return { w, h };
+  }
+
+  renderStickers() {
+    if (!this.stk) return;
+    const ctx = this.stk.getContext('2d');
+    ctx.clearRect(0, 0, this.W, this.H);
+    for (const st of this.stickers) {
+      const { w, h } = this._drawSticker(ctx, st);
+      if (st.id === this.selected) {
+        ctx.save();
+        ctx.translate(st.x, st.y);
+        ctx.rotate(st.rot);
+        const lw = Math.max(2, this.W / 500);
+        ctx.lineWidth = lw;
+        ctx.setLineDash([lw * 4, lw * 3]);
+        ctx.strokeStyle = '#5B3DF5';
+        ctx.strokeRect(-w / 2 - 10, -h / 2 - 10, w + 20, h + 20);
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#5B3DF5';
+        for (const [cx, cy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+          ctx.beginPath(); ctx.arc(cx * (w / 2 + 10), cy * (h / 2 + 10), lw * 3, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  select(id) {
+    this.selected = id;
+    this.renderStickers();
+    this.onSelect(id ? this.stickers.find((x) => x.id === id) : null);
+  }
+
+  // change the sticker being edited: { size, rotBy, alpha, color }
+  editSelected(ch, record = true) {
+    const st = this.stickers.find((x) => x.id === this.selected);
+    if (!st) return false;
+    const before = record ? this._stkSnap() : null;
+    if (ch.size != null) st.size = Math.max(20, ch.size);
+    if (ch.rotBy != null) st.rot += ch.rotBy;
+    if (ch.alpha != null) st.alpha = ch.alpha;
+    if (ch.color != null) st.color = ch.color;
+    this.renderStickers();
+    if (record) this._pushStk(before);
+    return true;
+  }
+
+  deleteSelected() {
+    if (!this.selected) return;
+    const before = this._stkSnap();
+    this.stickers = this.stickers.filter((x) => x.id !== this.selected);
+    this.selected = null;
+    this.renderStickers();
+    this._pushStk(before);
+    this.onSelect(null);
+  }
+
+  bringForward() {
+    const i = this.stickers.findIndex((x) => x.id === this.selected);
+    if (i < 0 || i === this.stickers.length - 1) return;
+    const before = this._stkSnap();
+    const [st] = this.stickers.splice(i, 1);
+    this.stickers.push(st);
+    this.renderStickers();
+    this._pushStk(before);
+  }
+
+  stickersData() { return this.stickers.map((x) => ({ ...x })); }
+
+  setStickers(list) {
+    this.stickers = (list || []).map((x) => ({ ...x }));
+    this.selected = null;
+    this.renderStickers();
+  }
+
+  _stkSnap() { return JSON.stringify(this.stickers); }
+  _stkRestore(snap) { this.stickers = JSON.parse(snap); if (!this.stickers.some((x) => x.id === this.selected)) this.selected = null; this.renderStickers(); }
+
+  _pushStk(before) {
+    const after = this._stkSnap();
+    if (before === after) return;
+    this.undoStack.push({ type: 'stk', before, after, bytes: before.length + after.length });
+    this.historyBytes += before.length + after.length;
+    for (const r of this.redoStack) this.historyBytes -= r.bytes;
+    this.redoStack = [];
+    this.onHistory();
+    this.onCommit();
   }
 
   // share of the colorable area that has paint (0..1)
@@ -809,7 +992,15 @@ export class ColoringEngine {
     this.before = this.pctx.getImageData(0, 0, this.W, this.H);
     this.pctx.clearRect(0, 0, this.W, this.H);
     this._pushHistory({ x: 0, y: 0, w: this.W, h: this.H });
+    if (this.stickers.length) {
+      const before = this._stkSnap();
+      this.stickers = []; this.selected = null;
+      this.renderStickers();
+      this._pushStk(before);
+      this.onSelect(null);
+    }
   }
+
 
   // ---------- history ----------
   _pushHistory(bb) {
@@ -835,7 +1026,8 @@ export class ColoringEngine {
   undo() {
     const h = this.undoStack.pop();
     if (!h) return;
-    this.pctx.putImageData(h.before, h.x, h.y);
+    if (h.type === 'stk') this._stkRestore(h.before);
+    else this.pctx.putImageData(h.before, h.x, h.y);
     this.redoStack.push(h);
     this.onHistory();
     this.onCommit();
@@ -844,7 +1036,8 @@ export class ColoringEngine {
   redo() {
     const h = this.redoStack.pop();
     if (!h) return;
-    this.pctx.putImageData(h.after, h.x, h.y);
+    if (h.type === 'stk') this._stkRestore(h.after);
+    else this.pctx.putImageData(h.after, h.x, h.y);
     this.undoStack.push(h);
     this.onHistory();
     this.onCommit();
@@ -860,6 +1053,12 @@ export class ColoringEngine {
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(this.paint, 0, 0, w, h);
     ctx.drawImage(this.line, 0, 0, w, h);
+    if (this.stickers.length) {
+      ctx.save();
+      ctx.scale(k, k);
+      for (const st of this.stickers) this._drawSticker(ctx, st);
+      ctx.restore();
+    }
     return c;
   }
 

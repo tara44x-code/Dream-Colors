@@ -122,6 +122,15 @@ const DICT = {
     detail: 'التفاصيل',
     details: { low: 'قليلة', medium: 'متوسطة', high: 'كثيرة' },
     detailAsk: 'تغيير التفاصيل يمسح التلوين الحالي. نكمل؟',
+    stkTextPh: 'اكتب إيموجي أو كلمة من الكيبورد 😀',
+    use: 'استخدم',
+    stkEdit: 'تعديل الملصق',
+    stkMoveHint: 'اسحبه لمكان ثاني',
+    rotateLeft: 'تدوير لليسار',
+    rotateRight: 'تدوير لليمين',
+    toFront: 'جيبه لقدام',
+    done: 'تم',
+    stkTapToPlace: 'المس الرسمة حتى تحط الملصق',
     categories: {
       animals: 'حيوانات', nature: 'طبيعة', vehicles: 'مركبات', food: 'أكلات',
       space: 'فضاء', mandala: 'ماندالا', patterns: 'زخارف', mine: 'رسوماتي', new: 'جديد', other: 'متنوعة'
@@ -255,6 +264,15 @@ const DICT = {
     detail: 'Detail',
     details: { low: 'Low', medium: 'Medium', high: 'High' },
     detailAsk: 'Changing the detail clears the current coloring. Continue?',
+    stkTextPh: 'Type an emoji or a word 😀',
+    use: 'Use',
+    stkEdit: 'Edit sticker',
+    stkMoveHint: 'Drag it to move',
+    rotateLeft: 'Rotate left',
+    rotateRight: 'Rotate right',
+    toFront: 'Bring to front',
+    done: 'Done',
+    stkTapToPlace: 'Tap the drawing to place the sticker',
     categories: {
       animals: 'Animals', nature: 'Nature', vehicles: 'Vehicles', food: 'Food',
       space: 'Space', mandala: 'Mandala', patterns: 'Patterns', mine: 'Mine', new: 'New', other: 'Other'

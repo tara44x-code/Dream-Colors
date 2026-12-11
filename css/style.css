@@ -370,3 +370,27 @@ button.card { border: 0; font: inherit; color: inherit; text-align: start; curso
 :root[data-theme=dark] .hello { text-shadow: 0 0 22px rgba(139,108,255,.35); }
 :root[data-theme=dark] .tool[data-tool=neon] .tool-ico { color: var(--neon-2); }
 .small-log { font-size: 12px; opacity: .8; overflow-wrap: anywhere; }
+
+/* ------------------------------------------------ v4: sticker panel, size + opacity side by side */
+.two-sliders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; width: 100%; }
+.two-sliders .slider { flex: none; gap: 6px; font-size: 13px; }
+.two-sliders .slider input { min-width: 0; }
+.stk-panel { display: flex; flex-direction: column; gap: 8px; }
+.stk-text { display: flex; gap: 8px; }
+.stk-text input { flex: 1; min-width: 0; min-height: 44px; border-radius: 14px; border: 2px solid var(--line); background: #fff; padding: 0 12px; font-size: 18px; }
+.stk-text input.on { border-color: var(--ink); box-shadow: 0 0 0 2px var(--ink); }
+.stk-text .mini-btn { flex: 0 0 auto; }
+.stk-edit { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; background: var(--primary-2); border-radius: 16px; padding: 6px; }
+.stk-edit .stk-hint { flex: 1 1 100%; font-size: 13px; color: var(--ink-2); padding: 0 6px; }
+.stk-edit button { min-width: 44px; min-height: 44px; border-radius: 12px; border: 0; background: #fff; font-size: 20px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; }
+.stk-edit button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.stk-edit button.danger { color: #B3261E; }
+.stk-edit button.ok { background: var(--primary); color: #fff; font-size: 15px; padding: 0 16px; margin-inline-start: auto; }
+@media (min-width: 900px) and (orientation: landscape), (min-width: 1100px) {
+  .two-sliders { grid-template-columns: minmax(0, 1fr); }
+  .stickers { flex-wrap: wrap; overflow: visible; }
+}
+:root[data-theme=dark] .stk-text input,
+:root[data-theme=dark] .stk-edit button { background: #1C1738; color: var(--ink); border-color: var(--line); }
+:root[data-theme=dark] .stk-edit button.ok { background: var(--primary); color: #fff; }
+:root[data-theme=dark] .stk-edit { background: #221C44; }

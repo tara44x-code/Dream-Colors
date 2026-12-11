@@ -80,6 +80,7 @@ const ICON = {
   page: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 14c2-3 4 1 6-2"/></svg>',
   lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
   unlock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></svg>',
+  layers: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg>',
   pen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
   swap: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4L3 8l4 4"/><path d="M3 8h14"/><path d="M17 20l4-4-4-4"/><path d="M21 16H7"/></svg>',
   key: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M18 5l2 2"/></svg>',
@@ -551,13 +552,29 @@ async function viewColor(packId, itemId) {
       <div class="options" id="fillStyles" role="group" aria-label="${t('fillStyle')}" hidden>
         ${FILL_STYLES.map((f) => `<button type="button" class="opt" data-fs="${f}" aria-pressed="false"><canvas width="28" height="28" data-prev="${f}" aria-hidden="true"></canvas><span>${t('fills.' + f)}</span></button>`).join('')}
       </div>
-      <div class="options stickers" id="stickers" role="group" aria-label="${t('tools.sticker')}" hidden>
-        ${STICKERS.map((s) => `<button type="button" class="stk" data-stk="${s.id}" aria-label="${s.id}" aria-pressed="false"><img src="${stickerUrl(s.id)}" alt=""></button>`).join('')}
+      <div class="stk-panel" id="stickers" hidden>
+        <div class="options stickers" role="group" aria-label="${t('tools.sticker')}">
+          ${STICKERS.map((s) => `<button type="button" class="stk" data-stk="${s.id}" aria-label="${s.id}" aria-pressed="false"><img src="${stickerUrl(s.id)}" alt=""></button>`).join('')}
+        </div>
+        <form class="stk-text" id="stkTextForm">
+          <input type="text" id="stkText" maxlength="14" placeholder="${t('stkTextPh')}" aria-label="${t('stkTextPh')}" enterkeyhint="done">
+          <button type="submit" class="mini-btn">${t('use')}</button>
+        </form>
+        <div class="stk-edit" id="stkEdit" hidden role="group" aria-label="${t('stkEdit')}">
+          <span class="stk-hint">${t('stkMoveHint')}</span>
+          <button type="button" data-stkact="rotl" aria-label="${t('rotateLeft')}">↺</button>
+          <button type="button" data-stkact="rotr" aria-label="${t('rotateRight')}">↻</button>
+          <button type="button" data-stkact="front" aria-label="${t('toFront')}">${ICON.layers}</button>
+          <button type="button" data-stkact="del" class="danger" aria-label="${t('delete')}">${ICON.trash}</button>
+          <button type="button" data-stkact="done" class="ok">${t('done')}</button>
+        </div>
       </div>
       <div class="swatches" id="swatches"></div>
       <div class="sliders">
-        <label class="slider" id="sizeRow"><span>${t('size')}</span><input type="range" id="size" min="2" max="120" value="28"><span class="size-dot" id="sizeDot"></span></label>
-        ${toolMode === 'adults' ? `<label class="slider"><span>${t('opacity')}</span><input type="range" id="opacity" min="10" max="100" value="100"><output id="opOut">100%</output></label>` : ''}
+        <div class="two-sliders">
+          <label class="slider" id="sizeRow"><span>${t('size')}</span><input type="range" id="size" min="2" max="120" value="28"><span class="size-dot" id="sizeDot"></span></label>
+          <label class="slider" id="opRow"><span>${t('opacity')}</span><input type="range" id="opacity" min="10" max="100" value="100"><output id="opOut">100%</output></label>
+        </div>
         <div class="sym" role="group" aria-label="${t('mirror')}">
           <span>${t('mirror')}</span>
           ${[1, 2, 4, 8].map((n) => `<button type="button" data-sym="${n}" class="${n === 1 ? 'on' : ''}" aria-pressed="${n === 1}">${n === 1 ? t('off') : n}</button>`).join('')}
@@ -599,7 +616,7 @@ async function viewColor(packId, itemId) {
     $('sizeRow').classList.toggle('dim', id === 'fill' || id === 'picker');
     $('fillStyles').hidden = id !== 'fill' || !!st.numbers;
     $('stickers').hidden = id !== 'sticker';
-    $('swatches').hidden = id === 'sticker';
+    if (id !== 'sticker') engine.select(null);
     if (id === 'sticker' && !st.sticker) pickSticker(STICKERS[0].id);
     renderSwatches();
     if (id === 'neon' && !engine.dark && !st.neonTipShown) { st.neonTipShown = true; toast(t('tipNeon')); }
@@ -609,7 +626,31 @@ async function viewColor(packId, itemId) {
   async function pickSticker(id) {
     st.sticker = id;
     app.querySelectorAll('.stk').forEach((b) => { const on = b.dataset.stk === id; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
-    engine.sticker = await stickerImage(id);
+    $('stkText').classList.remove('on');
+    const img = await stickerImage(id);
+    engine.registerStickerImage(id, img);
+    engine.sticker = { kind: 'img', ref: id, img };
+  }
+
+  // a sticker typed with the keyboard: an emoji, a letter or a short word
+  function useTextSticker(text) {
+    text = String(text || '').trim();
+    if (!text) return;
+    st.sticker = 'text';
+    engine.sticker = { kind: 'text', text };
+    app.querySelectorAll('.stk').forEach((b) => { b.classList.remove('on'); b.setAttribute('aria-pressed', 'false'); });
+    $('stkText').classList.add('on');
+    toast(t('stkTapToPlace'));
+  }
+
+  function showStickerEdit(sel) {
+    $('stkEdit').hidden = !sel;
+    if (sel) {
+      // the sliders now change the chosen sticker
+      sizeIn.value = Math.round(Math.max(2, Math.min(120, sel.size / 4)));
+      $('opacity').value = Math.round((sel.alpha ?? 1) * 100);
+      $('opOut').textContent = $('opacity').value + '%';
+    }
   }
 
   function setFillStyle(f) {
@@ -642,6 +683,7 @@ async function viewColor(packId, itemId) {
   function setColor(c, remember) {
     st.color = c.toLowerCase();
     engine.color = st.color;
+    if (st.tool === 'sticker' && engine.selected) engine.editSelected({ color: st.color });
     lsSet('dc.color', st.color);
     if (remember) {
       S.recent = [st.color, ...S.recent.filter((x) => x !== st.color)].slice(0, 8);
@@ -732,10 +774,32 @@ async function viewColor(packId, itemId) {
   const sizeIn = $('size');
   sizeIn.value = st.size;
   engine.size = st.size;
-  sizeIn.oninput = () => { st.size = Number(sizeIn.value); engine.size = st.size; updateSizeDot(); lsSet('dc.size.' + toolMode, st.size); };
-  if ($('opacity')) {
-    $('opacity').oninput = () => { engine.opacity = Number($('opacity').value) / 100; $('opOut').textContent = $('opacity').value + '%'; };
+  sizeIn.oninput = () => {
+    if (st.tool === 'sticker' && engine.selected) { engine.editSelected({ size: Number(sizeIn.value) * 4 }, false); return; }
+    st.size = Number(sizeIn.value); engine.size = st.size; updateSizeDot(); lsSet('dc.size.' + toolMode, st.size);
+  };
+  $('opacity').oninput = () => {
+    $('opOut').textContent = $('opacity').value + '%';
+    if (st.tool === 'sticker' && engine.selected) { engine.editSelected({ alpha: Number($('opacity').value) / 100 }, false); return; }
+    engine.opacity = Number($('opacity').value) / 100;
+  };
+  // record one undo step when the finger leaves the slider
+  let stkBefore = null;
+  for (const el of [sizeIn, $('opacity')]) {
+    el.addEventListener('pointerdown', () => { if (st.tool === 'sticker' && engine.selected) stkBefore = engine._stkSnap(); });
+    el.addEventListener('change', () => { if (stkBefore) { engine._pushStk(stkBefore); stkBefore = null; } });
   }
+  $('stkTextForm').onsubmit = (e) => { e.preventDefault(); useTextSticker($('stkText').value); $('stkText').blur(); };
+  $('stkText').addEventListener('input', () => { if ($('stkText').value.trim()) useTextSticker($('stkText').value); });
+  app.querySelectorAll('[data-stkact]').forEach((b) => b.onclick = () => {
+    const a = b.dataset.stkact;
+    if (a === 'rotl') engine.editSelected({ rotBy: -Math.PI / 12 });
+    else if (a === 'rotr') engine.editSelected({ rotBy: Math.PI / 12 });
+    else if (a === 'front') engine.bringForward();
+    else if (a === 'del') engine.deleteSelected();
+    else engine.select(null);
+  });
+  engine.onSelect = (sel) => showStickerEdit(sel);
   $('lines').onchange = () => { engine.stayInLines = $('lines').checked; };
   $('undoBtn').onclick = () => engine.undo();
   $('redoBtn').onclick = () => engine.redo();
@@ -791,7 +855,7 @@ async function viewColor(packId, itemId) {
         return;
       }
       const [paint, thumb] = await Promise.all([engine.exportPaint(), engine.thumbnail()]);
-      const rec = { key, packId: pack.id, itemId: item.id, name: item.name, paint, thumb, dark: engine.dark, updated: Date.now(), celebrated: st.celebrated };
+      const rec = { key, packId: pack.id, itemId: item.id, name: item.name, paint, thumb, dark: engine.dark, updated: Date.now(), celebrated: st.celebrated, stickers: engine.stickersData() };
       await store.put('works', rec);
       S.works.set(key, rec);
     } catch (e) { console.warn('save failed', e); }
@@ -837,6 +901,13 @@ async function viewColor(packId, itemId) {
       st.size = Math.max(2, Math.min(120, st.size + (e.key === ']' ? 4 : -4)));
       sizeIn.value = st.size; engine.size = st.size; updateSizeDot();
     } else if (e.key === '0') engine.fit();
+    else if (engine.selected && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); engine.deleteSelected(); }
+    else if (engine.selected && e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      const sel = engine.stickers.find((x) => x.id === engine.selected);
+      const d = e.shiftKey ? 20 : 4;
+      if (sel) { sel.x += e.key === 'ArrowLeft' ? -d : e.key === 'ArrowRight' ? d : 0; sel.y += e.key === 'ArrowUp' ? -d : e.key === 'ArrowDown' ? d : 0; engine.renderStickers(); dirty = true; scheduleSave(); }
+    }
     else if (e.key === 'Escape') closeMenu();
   };
   window.addEventListener('keydown', onKey);
@@ -915,6 +986,15 @@ async function viewColor(packId, itemId) {
         if (!alive) return;
         await engine.loadPaint(img);
       } finally { URL.revokeObjectURL(url); }
+    }
+    if (saved && saved.stickers && saved.stickers.length) {
+      for (const ref of new Set(saved.stickers.filter((x) => x.kind === 'img').map((x) => x.ref))) {
+        try { engine.registerStickerImage(ref, await stickerImage(ref)); } catch (e) { /* unknown sticker */ }
+      }
+      if (!alive) return;
+      engine.setStickers(saved.stickers);
+    }
+    if (saved && saved.paint) {
       if (saved.dark) { engine.setDark(true); $('paperBtn').setAttribute('aria-checked', 'true'); $('paperBtn').classList.add('on'); }
       st.celebrated = !!saved.celebrated;
     }
