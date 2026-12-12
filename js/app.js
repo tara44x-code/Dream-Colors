@@ -13,7 +13,7 @@ import { confetti, cheer } from './effects.js';
 import { STICKERS, stickerUrl, stickerImage } from './stickers.js';
 import { mountPicker } from './colorpicker.js';
 import { pdfFromCanvas } from './pdf.js';
-import { installBundle, applyPending } from './updater.js';
+import { installBundle, applyPending, keepLiveBundle } from './updater.js';
 
 const REPO_URL = 'https://github.com/tara44x-code/Dream-Colors';
 const APK_URL = REPO_URL + '/releases/latest/download/DreamColors.apk';
@@ -1572,6 +1572,12 @@ async function boot() {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw', e));
   }
   checkUpdate().then(async () => {
+    if (isNative()) {
+      try {
+        const path = await keepLiveBundle();
+        if (path && path === ls('dc.livePath', '') && S.build) setUpdState('running 1.' + S.build + ' (online update)');
+      } catch (e) { setUpdState('keep failed: ' + e.message); }
+    }
     // an update downloaded last time (while coloring) is switched on now, before anything else
     if (isNative() && S.build && !location.hash.startsWith('#/color')) {
       try { if (await applyPending(S.build)) return; } catch (e) { setUpdState('apply failed: ' + e.message); }

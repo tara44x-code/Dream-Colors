@@ -93,3 +93,29 @@ export async function applyPending(currentBuild) {
   await WV.persistServerBasePath();
   return true;
 }
+
+// Switching to new files reloads the page at once, so the "keep them after a restart" call
+// may never get through. So at every start: if the app runs from downloaded files, keep them,
+// and remove older downloaded versions (keeping the one waiting for the next start).
+export async function keepLiveBundle() {
+  const C = window.Capacitor;
+  const WV = C && C.Plugins && C.Plugins.WebView, FS = C && C.Plugins && C.Plugins.Filesystem;
+  if (!WV || !WV.getServerBasePath) return null;
+  let live = null, waiting = null;
+  try { live = localStorage.getItem('dc.livePath'); waiting = localStorage.getItem('dc.liveBuild'); } catch (e) { /* ignore */ }
+  const { path } = (await WV.getServerBasePath()) || {};
+  if (live && path === live) await WV.persistServerBasePath();
+  if (FS && FS.readdir) {
+    try {
+      const cur = path && path.includes('/live/') ? path.split('/live/').pop().replace(/\/$/, '') : null;
+      const { files } = await FS.readdir({ path: 'live', directory: 'DATA' });
+      for (const f of files || []) {
+        const name = typeof f === 'string' ? f : f.name;
+        if (name && name !== cur && name !== waiting) {
+          await FS.rmdir({ path: 'live/' + name, directory: 'DATA', recursive: true });
+        }
+      }
+    } catch (e) { /* no downloaded versions */ }
+  }
+  return path;
+}
