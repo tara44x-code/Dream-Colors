@@ -446,3 +446,6 @@ button.card { border: 0; font: inherit; color: inherit; text-align: start; curso
 @media (min-width: 900px) and (orientation: landscape), (min-width: 1100px) {
   .color-view .panel { max-height: none; }
 }
+.sub-chips { margin-top: -6px; }
+.chip.sub { min-height: 36px; font-size: 14px; border-style: dashed; }
+.chip.sub.on { background: var(--primary); border-color: var(--primary); border-style: solid; }

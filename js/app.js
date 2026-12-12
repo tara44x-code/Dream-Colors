@@ -441,7 +441,11 @@ function viewLibrary() {
   const visible = items.filter(({ item }) => mode === 'all' || item.level === mode);
   const cats = ['all', ...new Set(visible.map(({ item }) => item.category))];
   if (!cats.includes(S.cat)) S.cat = 'all';
-  const shown = visible.filter(({ item }) => S.cat === 'all' || item.category === S.cat);
+  let shown = visible.filter(({ item }) => S.cat === 'all' || item.category === S.cat);
+  // a section with folders inside (e.g. تعلم → الحروف العربية / الحروف الإنكليزية)
+  const subs = S.cat === 'all' ? [] : [...new Set(shown.map(({ item }) => item.sub).filter(Boolean))];
+  if (!subs.includes(S.sub)) S.sub = subs[0] || null;
+  if (subs.length) shown = shown.filter(({ item }) => item.sub === S.sub);
 
   app.innerHTML = `
   <div class="page">
@@ -455,6 +459,9 @@ function viewLibrary() {
       <div class="chips" role="group">
         ${cats.map((c) => `<button type="button" class="chip${S.cat === c ? ' on' : ''}" data-cat="${esc(c)}" aria-pressed="${S.cat === c}">${c === 'all' ? t('all') : esc(catLabel(c))}</button>`).join('')}
       </div>
+      ${subs.length > 1 || (subs.length === 1) ? `<div class="chips sub-chips" role="group">
+        ${subs.map((x) => `<button type="button" class="chip sub${S.sub === x ? ' on' : ''}" data-sub="${esc(x)}" aria-pressed="${S.sub === x}">${esc(catLabel(x))}</button>`).join('')}
+      </div>` : ''}
       <div class="cards">
         <button type="button" class="card add-card blank-card" id="blankBtn"><div class="card-img">${ICON.page}</div><div class="card-title">${t('blankPage')}</div></button>
         ${shown.map(({ pack, item }) => {
@@ -475,7 +482,8 @@ function viewLibrary() {
   app.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => {
     S.mode = b.dataset.mode; lsSet('dc.mode', S.mode); viewLibrary();
   });
-  app.querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => { S.cat = b.dataset.cat; viewLibrary(); });
+  app.querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => { S.cat = b.dataset.cat; S.sub = null; viewLibrary(); });
+  app.querySelectorAll('[data-sub]').forEach((b) => b.onclick = () => { S.sub = b.dataset.sub; viewLibrary(); });
   document.getElementById('blankBtn').onclick = createBlankPage;
   welcome();
   const imp = app.querySelector('a[href="#/settings?import"]');

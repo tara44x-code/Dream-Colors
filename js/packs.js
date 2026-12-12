@@ -138,21 +138,22 @@ async function loadGithubTree(spec) {
     const parts = e.path.slice(prefix.length).split('/');
     const name = parts[parts.length - 1];
     if (!IMG_RE.test(name)) continue;
-    let level = 'kids', cat = 'new';
+    let level = 'kids', cat = 'new', sub = '';
     if (parts.length >= 2) level = ADULT_DIRS.test(parts[0]) ? 'adults' : 'kids';
     if (parts.length >= 3) cat = parts[1];
+    if (parts.length >= 4) sub = parts[2];   // a folder inside a section: kids/تعلم/الحروف-العربية/
     const url = `https://raw.githubusercontent.com/${spec.github}/${encodeURIComponent(branch)}/${e.path.split('/').map(encodeURIComponent).join('/')}`;
-    const k = level + '|' + cat;
+    const k = level + '|' + cat + '|' + sub;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push({ type: 'file', name, download_url: url });
   }
   const coll = new Intl.Collator('ar', { numeric: true, sensitivity: 'base' });
   const items = [];
   for (const [k, files] of groups) {
-    const [level, cat] = k.split('|');
-    const list = itemsFromFiles(files, level, level + (cat === 'new' ? '' : '/' + cat));
+    const [level, cat, sub] = k.split('|');
+    const list = itemsFromFiles(files, level, level + (cat === 'new' ? '' : '/' + cat) + (sub ? '/' + sub : ''));
     list.sort((a, b) => coll.compare(String(a.name), String(b.name)));
-    for (const it of list) it.category = cat;
+    for (const it of list) { it.category = cat; it.sub = sub || null; }
     items.push(...list);
   }
   return {
