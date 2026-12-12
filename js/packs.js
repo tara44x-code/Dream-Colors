@@ -72,7 +72,9 @@ async function loadGithubCached(spec, onChange) {
     return p;
   });
   if (saved) { fresh.catch(() => {}); prefetchPictures(saved.items); return saved; }
-  return fresh;
+  // first start: don't hold up the built-in drawings — the uploads appear as soon as they arrive
+  fresh.then((p) => { saveList(spec, p); if (onChange && p.items.length) onChange(); }).catch((e) => console.warn('uploads', e));
+  return { id: String(spec.id || 'uploads'), name: spec.name, source: 'builtin', items: [] };
 }
 
 export async function loadAllPacks(onChange) {
@@ -154,7 +156,9 @@ function itemsFromFiles(files, level, folder) {
 //   kids/حروف-الأبجدية/أ.png          → Kids, section "حروف الأبجدية"
 async function loadGithubTree(spec) {
   const branch = spec.branch || 'main';
-  const r = await fetch(`https://api.github.com/repos/${spec.github}/git/trees/${encodeURIComponent(branch)}?recursive=1`, { headers: { Accept: 'application/vnd.github+json' } });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  const r = await fetch(`https://api.github.com/repos/${spec.github}/git/trees/${encodeURIComponent(branch)}?recursive=1`, { headers: { Accept: 'application/vnd.github+json' }, signal: ctl.signal }).finally(() => clearTimeout(timer));
   if (!r.ok) throw new Error('GitHub ' + r.status);
   const tree = (await r.json()).tree || [];
   const prefix = spec.path.replace(/\/$/, '') + '/';
@@ -331,13 +335,27 @@ async function cachedImage(url, ver, tag) {
   return loadImage(urlCache.get(k));
 }
 
+// small copy of a picture for the library cards (fast to show, little memory)
+const thumbKey = (url, ver) => verKey(url, ver) + '&thumb=1';
+async function makeThumb(blob) {
+  const bmp = await createImageBitmap(blob);
+  const k = 320 / Math.max(bmp.width, bmp.height);
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(bmp.width * Math.min(1, k))); c.height = Math.max(1, Math.round(bmp.height * Math.min(1, k)));
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.82));
+}
+
 // before the library is drawn: pictures already on the phone get a local address (no flicker)
 export async function warmThumbs(items) {
   if (!hasCache()) return;
   const c = await caches.open(IMG_CACHE);
   await Promise.all(items.filter((it) => it.cached && !thumbUrls.has(it.thumb)).map(async (it) => {
     const ver = it.thumb === it.color ? it.colorVer : it.lineVer;
-    const hit = await c.match(verKey(it.thumb, ver));
+    const hit = (await c.match(thumbKey(it.thumb, ver))) || (await c.match(verKey(it.thumb, ver)));
     if (hit) thumbUrls.set(it.thumb, URL.createObjectURL(await hit.blob()));
   }));
 }
@@ -348,22 +366,37 @@ let prefetching = null;
 export function prefetchPictures(items) {
   if (!hasCache() || prefetching) return prefetching;
   const jobs = [];
+  const thumbs = [];
   for (const it of items) {
     if (!it.cached) continue;
-    if (it.line) jobs.push([it.line, it.lineVer]);
-    if (it.color && it.color !== it.line) jobs.push([it.color, it.colorVer]);
+    // the card picture first, so the library fills in quickly
+    const tv = it.thumb === it.color ? it.colorVer : it.lineVer;
+    thumbs.push([it.thumb, tv]);
+    jobs.push([it.thumb, tv]);
+    if (it.line && it.line !== it.thumb) jobs.push([it.line, it.lineVer]);
+    if (it.color && it.color !== it.line && it.color !== it.thumb) jobs.push([it.color, it.colorVer]);
   }
   prefetching = (async () => {
     const c = await caches.open(IMG_CACHE);
-    const keep = new Set(jobs.map(([u, v]) => verKey(u, v)));
+    const keep = new Set([...jobs.map(([u, v]) => verKey(u, v)), ...thumbs.map(([u, v]) => thumbKey(u, v))]);
+    const thumbSet = new Set(thumbs.map(([u, v]) => verKey(u, v)));
     let i = 0;
     const worker = async () => {
       while (i < jobs.length) {
         const [u, v] = jobs[i++];
-        try { if (!(await c.match(verKey(u, v)))) await cachedBlob(u, v); } catch (e) { /* offline: next time */ }
+        try {
+          const blob = await cachedBlob(u, v);
+          if (thumbSet.has(verKey(u, v)) && !(await c.match(thumbKey(u, v)))) {
+            const t = await makeThumb(blob);
+            if (t) {
+              await c.put(thumbKey(u, v), new Response(t, { headers: { 'content-type': 'image/jpeg' } }));
+              if (!thumbUrls.has(u)) thumbUrls.set(u, URL.createObjectURL(t));
+            }
+          }
+        } catch (e) { /* offline: next time */ }
       }
     };
-    await Promise.all([worker(), worker()]);
+    await Promise.all([worker(), worker(), worker()]);
     for (const req of await c.keys()) if (!keep.has(req.url)) await c.delete(req);
   })().finally(() => { prefetching = null; });
   return prefetching;
