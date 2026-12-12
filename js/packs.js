@@ -64,8 +64,12 @@ function saveList(spec, pack) {
 }
 const sameItems = (a, b) => JSON.stringify(a && a.items) === JSON.stringify(b && b.items);
 
+const lastCheck = new Map();   // ask GitHub at most once a minute
 async function loadGithubCached(spec, onChange) {
   const saved = readList(spec);
+  const key = spec.github + '/' + spec.path;
+  if (saved && Date.now() - (lastCheck.get(key) || 0) < 60000) return saved;
+  lastCheck.set(key, Date.now());
   const fresh = loadGithubFolder(spec).then((p) => {
     if (!sameItems(p, saved)) { saveList(spec, p); if (saved && onChange) onChange(); }
     prefetchPictures(p.items);
