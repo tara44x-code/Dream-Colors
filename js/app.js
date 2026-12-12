@@ -3,7 +3,7 @@ import { t, L, getLang, setLang, applyDir } from './i18n.js';
 import { ColoringEngine } from './engine.js';
 import { TOOL_ORDER, TOOL_ICONS, FILL_STYLES, paletteFor, fillPattern, lighten, shade } from './brushes.js';
 import {
-  loadAllPacks, loadPack, lineImage, colorImage, thumbUrl,
+  loadAllPacks, loadPack, lineImage, colorImage, thumbUrl, warmThumbs,
   getUserPackUrls, setUserPackUrls
 } from './packs.js';
 import { store, workKey, addFrame, frameCount, getFrames, clearFrames } from './store.js';
@@ -1536,7 +1536,15 @@ async function viewSettings() {
 
 // ---------------------------------------------------------------- boot
 async function reloadPacks() {
-  S.packs = await loadAllPacks();
+  // new or changed pictures found on GitHub: redraw the list (only where it shows)
+  const onChange = async () => {
+    S.packs = await loadAllPacks();
+    await warmThumbs(S.packs.flatMap((p) => p.items));
+    const h = location.hash;
+    if (!h.startsWith('#/color') && !h.startsWith('#/settings')) route();
+  };
+  S.packs = await loadAllPacks(onChange);
+  await warmThumbs(S.packs.flatMap((p) => p.items));
 }
 
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installPrompt = e; });

@@ -50,7 +50,32 @@ export async function loadPack(url, source = 'user') {
   return normalizePack(raw, new URL(url, location.href).href, source);
 }
 
-export async function loadAllPacks() {
+// ---------- the uploads list is kept on the phone: the app shows it at once and refreshes it quietly
+const LIST_KEY = 'dc.uploads.v1';
+function readList(spec) {
+  try { const all = JSON.parse(localStorage.getItem(LIST_KEY) || '{}'); return all[spec.github + '/' + spec.path] || null; } catch (e) { return null; }
+}
+function saveList(spec, pack) {
+  try {
+    const all = JSON.parse(localStorage.getItem(LIST_KEY) || '{}');
+    all[spec.github + '/' + spec.path] = pack;
+    localStorage.setItem(LIST_KEY, JSON.stringify(all));
+  } catch (e) { /* full: fine, it is only a speed-up */ }
+}
+const sameItems = (a, b) => JSON.stringify(a && a.items) === JSON.stringify(b && b.items);
+
+async function loadGithubCached(spec, onChange) {
+  const saved = readList(spec);
+  const fresh = loadGithubFolder(spec).then((p) => {
+    if (!sameItems(p, saved)) { saveList(spec, p); if (saved && onChange) onChange(); }
+    prefetchPictures(p.items);
+    return p;
+  });
+  if (saved) { fresh.catch(() => {}); prefetchPictures(saved.items); return saved; }
+  return fresh;
+}
+
+export async function loadAllPacks(onChange) {
   const packs = [];
   const seen = new Set();
   const add = (p) => {
@@ -70,7 +95,7 @@ export async function loadAllPacks() {
   const results = await Promise.allSettled([
     ...builtIn.map((p) => (typeof p === 'string'
       ? loadPack(new URL(p, indexUrl).href, 'builtin')
-      : loadGithubFolder(p))),
+      : loadGithubCached(p, onChange))),
     ...getUserPackUrls().map((u) => loadPack(u, 'user'))
   ]);
   for (const r of results) {
@@ -107,17 +132,18 @@ function itemsFromFiles(files, level, folder) {
     const isColor = COLOR_RE.test(base);
     const key = isColor ? base.replace(COLOR_RE, '') : base;
     const e = byBase.get(key) || {};
-    if (isColor) e.color = f.download_url; else e.line = f.download_url;
+    if (isColor) { e.color = f.download_url; e.colorVer = f.sha || ''; } else { e.line = f.download_url; e.lineVer = f.sha || ''; }
     byBase.set(key, e);
   }
   const items = [];
   for (const [base, e] of byBase) {
     if (!e.line && !e.color) continue;
-    if (!e.line) { e.line = e.color; }   // only a colored picture: the app draws the lines itself
+    if (!e.line) { e.line = e.color; e.lineVer = e.colorVer; }   // only a colored picture: the app draws the lines itself
     const name = base.replace(/[-_]+/g, ' ').trim();
     items.push({
       id: folder + '-' + base, name, category: 'new', level,
-      art: null, line: e.line, color: e.color || null, thumb: e.color || e.line
+      art: null, line: e.line, color: e.color || null, thumb: e.color || e.line,
+      lineVer: e.lineVer || '', colorVer: e.colorVer || '', cached: true
     });
   }
   return items;
@@ -145,7 +171,7 @@ async function loadGithubTree(spec) {
     const url = `https://raw.githubusercontent.com/${spec.github}/${encodeURIComponent(branch)}/${e.path.split('/').map(encodeURIComponent).join('/')}`;
     const k = level + '|' + cat + '|' + sub;
     if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push({ type: 'file', name, download_url: url });
+    groups.get(k).push({ type: 'file', name, download_url: url, sha: e.sha || '' });
   }
   const coll = new Intl.Collator('ar', { numeric: true, sensitivity: 'base' });
   const items = [];
@@ -280,7 +306,71 @@ async function svgImage(url, lineArt) {
 
 function isSvg(url) { return /\.svg(\?|#|$)/i.test(url || ''); }
 
+// ---------- pictures kept on the phone (downloaded once; a changed picture is downloaded again)
+const IMG_CACHE = 'dc-pictures-v1';
+const hasCache = () => typeof caches !== 'undefined';
+const verKey = (url, ver) => url + (url.includes('?') ? '&' : '?') + 'v=' + encodeURIComponent(ver || '0');
+const thumbUrls = new Map();
+
+export async function cachedBlob(url, ver) {
+  if (!hasCache()) { const r = await fetch(url); if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); }
+  const c = await caches.open(IMG_CACHE);
+  const key = verKey(url, ver);
+  const hit = await c.match(key);
+  if (hit) return hit.blob();
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const blob = await r.blob();
+  try { await c.put(key, new Response(blob, { headers: { 'content-type': blob.type || 'image/png' } })); } catch (e) { /* storage full */ }
+  return blob;
+}
+
+async function cachedImage(url, ver, tag) {
+  const k = verKey(url, ver) + tag;
+  if (!urlCache.has(k)) urlCache.set(k, URL.createObjectURL(await cachedBlob(url, ver)));
+  return loadImage(urlCache.get(k));
+}
+
+// before the library is drawn: pictures already on the phone get a local address (no flicker)
+export async function warmThumbs(items) {
+  if (!hasCache()) return;
+  const c = await caches.open(IMG_CACHE);
+  await Promise.all(items.filter((it) => it.cached && !thumbUrls.has(it.thumb)).map(async (it) => {
+    const ver = it.thumb === it.color ? it.colorVer : it.lineVer;
+    const hit = await c.match(verKey(it.thumb, ver));
+    if (hit) thumbUrls.set(it.thumb, URL.createObjectURL(await hit.blob()));
+  }));
+}
+
+// quietly download every picture (2 at a time) so they open at once and work without internet;
+// old versions of changed or deleted pictures are removed
+let prefetching = null;
+export function prefetchPictures(items) {
+  if (!hasCache() || prefetching) return prefetching;
+  const jobs = [];
+  for (const it of items) {
+    if (!it.cached) continue;
+    if (it.line) jobs.push([it.line, it.lineVer]);
+    if (it.color && it.color !== it.line) jobs.push([it.color, it.colorVer]);
+  }
+  prefetching = (async () => {
+    const c = await caches.open(IMG_CACHE);
+    const keep = new Set(jobs.map(([u, v]) => verKey(u, v)));
+    let i = 0;
+    const worker = async () => {
+      while (i < jobs.length) {
+        const [u, v] = jobs[i++];
+        try { if (!(await c.match(verKey(u, v)))) await cachedBlob(u, v); } catch (e) { /* offline: next time */ }
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    for (const req of await c.keys()) if (!keep.has(req.url)) await c.delete(req);
+  })().finally(() => { prefetching = null; });
+  return prefetching;
+}
+
 export function lineImage(item) {
+  if (item.cached && item.line && !isSvg(item.line)) return cachedImage(item.line, item.lineVer, '#l');
   if (item.lineBlob) return loadImage(blobUrl(item.id + '#l', item.lineBlob));
   if (item.art) return svgImage(item.art, true);
   if (isSvg(item.line)) return svgImage(item.line, false);
@@ -290,12 +380,14 @@ export function lineImage(item) {
 export function colorImage(item) {
   if (item.colorBlob) return loadImage(blobUrl(item.id + '#c', item.colorBlob));
   if (item.art) return svgImage(item.art, false);
+  if (item.cached && item.color && !isSvg(item.color)) return cachedImage(item.color, item.colorVer, '#c');
   if (item.color) return isSvg(item.color) ? svgImage(item.color, false) : loadImage(item.color);
   return Promise.resolve(null);
 }
 
 // a URL usable directly in <img> for the library cards
 export function thumbUrl(item) {
+  if (item.thumb && thumbUrls.has(item.thumb)) return thumbUrls.get(item.thumb);
   if (item.thumb) return item.thumb;
   if (item.colorBlob) return blobUrl(item.id + '#c', item.colorBlob);
   if (item.lineBlob) return blobUrl(item.id + '#l', item.lineBlob);
