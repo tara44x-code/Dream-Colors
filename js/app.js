@@ -408,6 +408,12 @@ function bindNav() {
   };
 }
 
+// a section name: built-in ones are translated, a folder name is shown as it is ("حروف-الأبجدية" → "حروف الأبجدية")
+function catLabel(c) {
+  const v = t('categories.' + c);
+  return v.startsWith('categories.') ? String(c).replace(/[-_]+/g, ' ') : v;
+}
+
 function header() {
   const other = getLang() === 'ar' ? 'en' : 'ar';
   return `<header class="app-header">
@@ -447,7 +453,7 @@ function viewLibrary() {
         ${modes.map(([id, label]) => `<button type="button" data-mode="${id}" class="${S.mode === id ? 'on' : ''}" aria-pressed="${S.mode === id}">${label}</button>`).join('')}
       </div>`}
       <div class="chips" role="group">
-        ${cats.map((c) => `<button type="button" class="chip${S.cat === c ? ' on' : ''}" data-cat="${esc(c)}" aria-pressed="${S.cat === c}">${c === 'all' ? t('all') : esc(t('categories.' + c) || c)}</button>`).join('')}
+        ${cats.map((c) => `<button type="button" class="chip${S.cat === c ? ' on' : ''}" data-cat="${esc(c)}" aria-pressed="${S.cat === c}">${c === 'all' ? t('all') : esc(catLabel(c))}</button>`).join('')}
       </div>
       <div class="cards">
         <button type="button" class="card add-card blank-card" id="blankBtn"><div class="card-img">${ICON.page}</div><div class="card-title">${t('blankPage')}</div></button>

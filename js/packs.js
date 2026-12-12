@@ -123,7 +123,49 @@ function itemsFromFiles(files, level, folder) {
   return items;
 }
 
+// Whole folder tree in ONE request (also sub-folders, which become their own sections in the app):
+//   kids/lion.png                     → Kids, section "New"
+//   kids/حروف-الأبجدية/أ.png          → Kids, section "حروف الأبجدية"
+async function loadGithubTree(spec) {
+  const branch = spec.branch || 'main';
+  const r = await fetch(`https://api.github.com/repos/${spec.github}/git/trees/${encodeURIComponent(branch)}?recursive=1`, { headers: { Accept: 'application/vnd.github+json' } });
+  if (!r.ok) throw new Error('GitHub ' + r.status);
+  const tree = (await r.json()).tree || [];
+  const prefix = spec.path.replace(/\/$/, '') + '/';
+  const groups = new Map();   // level|category → files
+  for (const e of tree) {
+    if (e.type !== 'blob' || !e.path.startsWith(prefix)) continue;
+    const parts = e.path.slice(prefix.length).split('/');
+    const name = parts[parts.length - 1];
+    if (!IMG_RE.test(name)) continue;
+    let level = 'kids', cat = 'new';
+    if (parts.length >= 2) level = ADULT_DIRS.test(parts[0]) ? 'adults' : 'kids';
+    if (parts.length >= 3) cat = parts[1];
+    const url = `https://raw.githubusercontent.com/${spec.github}/${encodeURIComponent(branch)}/${e.path.split('/').map(encodeURIComponent).join('/')}`;
+    const k = level + '|' + cat;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push({ type: 'file', name, download_url: url });
+  }
+  const coll = new Intl.Collator('ar', { numeric: true, sensitivity: 'base' });
+  const items = [];
+  for (const [k, files] of groups) {
+    const [level, cat] = k.split('|');
+    const list = itemsFromFiles(files, level, level + (cat === 'new' ? '' : '/' + cat));
+    list.sort((a, b) => coll.compare(String(a.name), String(b.name)));
+    for (const it of list) it.category = cat;
+    items.push(...list);
+  }
+  return {
+    id: String(spec.id || spec.path).replace(/[^\w-]+/g, '_'),
+    name: spec.name || spec.path,
+    url: 'github:' + spec.github + '/' + spec.path,
+    source: 'builtin',
+    items
+  };
+}
+
 export async function loadGithubFolder(spec) {
+  try { return await loadGithubTree(spec); } catch (e) { console.warn('tree failed, using folder listing', e); }
   const branch = spec.branch || 'main';
   const root = await listGithub(spec.github, spec.path, branch);
   const items = itemsFromFiles(root, 'kids', 'root');
